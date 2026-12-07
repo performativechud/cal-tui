@@ -1,0 +1,1212 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"cal-tui/internal/model"
+	"cal-tui/internal/store"
+	"cal-tui/internal/theme"
+	"cal-tui/internal/view"
+)
+
+const sidebarWidth = 27
+
+type modalKind int
+
+const (
+	modalNone modalKind = iota
+	modalQuickAdd
+	modalThemes
+	modalSearch
+	modalSettings
+	modalHelp
+	modalDetail
+	modalSetup
+	modalCalMgr
+	modalICS
+)
+
+// Model is the root Bubble Tea model.
+type Model struct {
+	db     *model.DB
+	th     theme.Theme
+	cursor time.Time
+	view   int // 0 week, 1 month, 2 agenda
+	now    time.Time
+
+	width, height int
+	modal         modalKind
+
+	quickAdd  QuickAdd
+	themePick ThemePicker
+	search    Search
+	settings  Settings
+	help      Help
+	detail    Detail
+	setup     SetupWizard
+	calMgr    CalManager
+	icsModal  ICSModal
+
+	toast     string
+	toastSeen time.Time
+
+	// click tracking: remembers the last clicked cell so a second click on the
+	// same target opens instead of just selecting.
+	lastClick   view.Hit
+	lastClickAt time.Time
+
+	// AgendaRow is the keyboard-selected agenda event row (headers excluded).
+	agendaRow int
+
+	// drag state for click-and-drag time-range selection in the week grid.
+	dragging  bool
+	dragMoved bool
+	dragDay   time.Time
+	dragStart int
+	dragEnd   int
+
+	undoStack []undoEntry
+}
+
+type undoEntry struct {
+	label     string
+	events    []model.Event
+	calendars []model.Calendar
+}
+
+// New builds the root model.
+func New(db *model.DB) Model {
+	th, ok := theme.ByName(db.Settings.Theme)
+	if !ok {
+		th = theme.Fallback()
+	}
+	now := time.Now()
+	m := Model{
+		db:     db,
+		th:     th,
+		cursor: startOfDay(now),
+		now:    now,
+	}
+	m.view = db.Settings.DefaultView
+	if m.view < 0 || m.view > 2 {
+		m.view = 0
+	}
+	if len(db.Calendars) == 0 {
+		m.modal = modalSetup
+		m.setup = NewSetupWizard(db.Settings.Theme)
+	}
+	return m
+}
+
+func (m Model) Init() tea.Cmd { return tick() }
+
+func tick() tea.Cmd {
+	return tea.Tick(20*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+type tickMsg time.Time
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+
+	case SetupThemePreviewMsg:
+		m.th = msg.Theme
+		return m, nil
+
+	case CalManagerActionMsg:
+		_ = store.Save(m.db)
+		m.toast = "Updated: " + msg.Label
+		m.toastSeen = m.now
+		return m, nil
+
+	case ICSDoneMsg:
+		m.modal = modalNone
+		m.toast = msg.Toast
+		m.toastSeen = m.now
+		return m, nil
+
+	case SetupDoneMsg:
+		m.db.Calendars = msg.Calendars
+		m.db.Settings.DefaultView = msg.DefaultView
+		m.db.Settings.WeekStart = msg.WeekStart
+		m.db.Settings.Theme = msg.Theme
+		m.view = msg.DefaultView
+		if th, ok := theme.ByName(msg.Theme); ok {
+			m.th = th
+		}
+		if msg.AddSamples {
+			m.db.Events = seedEventsForCalendars(m.now, msg.Calendars)
+		}
+		m.modal = modalNone
+		_ = store.Save(m.db)
+		m.toast = "Setup complete — press ? for help"
+		m.toastSeen = m.now
+		return m, nil
+
+	case tickMsg:
+		m.now = time.Time(msg)
+		var cmd tea.Cmd
+		if m.toast != "" && m.now.Sub(m.toastSeen) > 3*time.Second {
+			m.toast = ""
+		}
+		if m.modal == modalSearch {
+			m.search.Now = m.now
+		}
+		return m, tea.Batch(cmd, tick())
+
+	case tea.KeyMsg:
+		if m.modal != modalNone {
+			return m.updateModal(msg)
+		}
+		return m.updateGlobal(msg)
+
+	case tea.MouseMsg:
+		if m.modal != modalNone {
+			return m, nil
+		}
+		return m.updateMouse(msg)
+	}
+
+	if m.modal != modalNone {
+		return m.updateModal(msg)
+	}
+	return m, nil
+}
+
+func (m Model) updateGlobal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "1":
+		m.view = 0
+	case "2":
+		m.view = 1
+	case "3":
+		m.view = 2
+		m.clampAgendaRow()
+	case "[":
+		m.cursor = m.shift(-1)
+		m.agendaRow = 0
+	case "]":
+		m.cursor = m.shift(1)
+		m.agendaRow = 0
+	case "t":
+		m.cursor = startOfDay(m.now)
+		m.agendaRow = 0
+	case "a":
+		m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
+		m.modal = modalQuickAdd
+		return m, m.quickAdd.Input.Focus()
+	case "T":
+		m.themePick = NewThemePicker(m.th.Name)
+		m.modal = modalThemes
+	case "S":
+		m.settings = NewSettings(m.db, m.th.Name)
+		m.modal = modalSettings
+	case "/":
+		m.search = NewSearch(m.db, m.now)
+		m.modal = modalSearch
+		return m, m.search.Input.Focus()
+	case "?":
+		m.help = NewHelp()
+		m.modal = modalHelp
+	case "u":
+		m.popUndo()
+	case "c":
+		m.calMgr = NewCalManager(m.db)
+		m.modal = modalCalMgr
+	case "I":
+		m.icsModal = NewICSModal(m.db)
+		m.modal = modalICS
+	case "esc":
+		return m, nil
+	case "left", "h":
+		if m.view == 2 {
+			m.agendaRow--
+			m.clampAgendaRow()
+			break
+		}
+		m.cursor = m.cursor.AddDate(0, 0, -1)
+	case "right", "l":
+		if m.view == 2 {
+			m.agendaRow++
+			m.clampAgendaRow()
+			break
+		}
+		m.cursor = m.cursor.AddDate(0, 0, 1)
+	case "up", "k":
+		if m.view == 2 {
+			m.agendaRow--
+			m.clampAgendaRow()
+			break
+		}
+		m.cursor = m.cursor.AddDate(0, 0, -7)
+	case "down", "j":
+		if m.view == 2 {
+			m.agendaRow++
+			m.clampAgendaRow()
+			break
+		}
+		m.cursor = m.cursor.AddDate(0, 0, 7)
+	case "enter":
+		return m.enterSelected(), nil
+	}
+	return m, nil
+}
+
+// enterSelected opens the event under the keyboard cursor for the active view.
+func (m Model) enterSelected() Model {
+	if m.view == 2 {
+		from, _ := m.rangeForView()
+		opts := m.currentOptions(from)
+		opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
+		if oc, ok := opts.AgendaSel(); ok {
+			m.cursor = startOfDay(oc.Start)
+			return m.openDetail(oc.Event)
+		}
+		return m
+	}
+	return m.openTargetDetail()
+}
+
+// clampAgendaRow keeps the agenda selection inside the rendered rows.
+func (m *Model) clampAgendaRow() {
+	from, _ := m.rangeForView()
+	opts := m.currentOptions(from)
+	opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
+	n := view.AgendaRowCount(opts)
+	if n == 0 {
+		m.agendaRow = 0
+		return
+	}
+	if m.agendaRow < 0 {
+		m.agendaRow = 0
+	}
+	if m.agendaRow >= n {
+		m.agendaRow = n - 1
+	}
+}
+
+// currentOptions builds view options for the active view.
+func (m Model) currentOptions(from time.Time) view.Options {
+	return view.Options{
+		Now:       m.now,
+		Cursor:    m.cursor,
+		From:      from,
+		Width:     m.mainWidth(),
+		Height:    m.bodyHeight(),
+		Cals:      m.db.Calendars,
+		Theme:     m.th,
+		AgendaRow: m.agendaRow,
+		WeekStart: m.db.Settings.WeekStart,
+	}
+}
+
+// openTarget returns the event under the cursor for month/agenda views.
+func (m Model) openTarget() (model.Event, bool) {
+	day := startOfDay(m.cursor)
+	for _, o := range m.db.Occurrences(day, day.AddDate(0, 0, 1)) {
+		return o.Event, true
+	}
+	return model.Event{}, false
+}
+
+// openDetail shows the detail modal for an event.
+func (m Model) openDetail(ev model.Event) Model {
+	m.detail = NewDetail(ev)
+	m.modal = modalDetail
+	return m
+}
+
+// openOccDetail opens the detail for one occurrence.
+func (m Model) openOccDetail(oc model.Occurrence) Model {
+	return m.openDetail(oc.Event)
+}
+
+// openTargetDetail resolves the cursor's first event and opens its detail.
+func (m Model) openTargetDetail() Model {
+	if ev, ok := m.openTarget(); ok {
+		return m.openDetail(ev)
+	}
+	m.toast = "No event here"
+	m.toastSeen = time.Now()
+	return m
+}
+
+func (m Model) prefillDate(day time.Time) string {
+	if day.Year() != m.now.Year() {
+		return day.Format("Jan 2 2006")
+	}
+	return day.Format("Jan 2")
+}
+
+// quickAddAt opens the composer prefilled for a day and time. The cursor starts
+// at column 0 so a typed title goes in front of the date tokens.
+func (m Model) quickAddAt(day time.Time, minute int) Model {
+	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
+	prefill := m.prefillDate(day) + " " + clockLabelLocal(minuteTime(day, minute)) + "-" + clockLabelLocal(minuteTime(day, minute+60))
+	m.quickAdd.Input.SetValue(prefill)
+	m.quickAdd.Input.SetCursor(0)
+	m.quickAdd.reparse()
+	m.modal = modalQuickAdd
+	return m
+}
+
+// quickAddDay opens the composer prefilled with an all-day event, used by the
+// month grid where a cell carries a day but no time.
+func (m Model) quickAddDay(day time.Time) Model {
+	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
+	m.quickAdd.Input.SetValue(m.prefillDate(day) + " all day")
+	m.quickAdd.Input.SetCursor(0)
+	m.quickAdd.reparse()
+	m.modal = modalQuickAdd
+	return m
+}
+
+func minuteTime(day time.Time, minute int) time.Time {
+	return time.Date(day.Year(), day.Month(), day.Day(), minute/60, minute%60, 0, 0, day.Location())
+}
+
+// quickAddRange opens the composer prefilled with a drag-selected range. The
+// cursor starts at column 0 so typing goes in front as the title.
+func (m Model) quickAddRange(day time.Time, fromMin, toMin int) Model {
+	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
+	prefill := m.prefillDate(day) + " " + clockLabelLocal(minuteTime(day, fromMin)) + "-" + clockLabelLocal(minuteTime(day, toMin))
+	m.quickAdd.Input.SetValue(prefill)
+	m.quickAdd.Input.SetCursor(0)
+	m.quickAdd.reparse()
+	m.modal = modalQuickAdd
+	return m
+}
+
+// mainOrigin returns the screen cell where the main pane starts.
+func (m Model) mainOrigin() (int, int) {
+	side, _ := m.layoutWidths()
+	return side + 1, 0
+}
+
+// updateMouse routes a mouse event through the view hit tests.
+func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	ev := tea.MouseEvent(msg)
+
+	if ev.IsWheel() {
+		up := ev.Button == tea.MouseButtonWheelUp
+		if m.view == 2 {
+			// Agenda scrolls through periods (cheap and predictable).
+			if up {
+				m.cursor = m.cursor.AddDate(0, 0, -14)
+			} else {
+				m.cursor = m.cursor.AddDate(0, 0, 14)
+			}
+			m.agendaRow = 0
+			return m, nil
+		}
+		if up {
+			m.cursor = m.shift(-1)
+		} else {
+			m.cursor = m.shift(1)
+		}
+		return m, nil
+	}
+
+	if ev.Action == tea.MouseActionMotion && m.dragging {
+		hit := m.hitAt(ev.X, ev.Y)
+		if hit.Kind == view.HitWeekSlot || hit.Kind == view.HitWeekEvent {
+			// A drag stays on its starting day; the range prefill is single-day.
+			if !startOfDay(hit.Day).Equal(startOfDay(m.dragDay)) {
+				m.dragging = false
+				m.dragMoved = false
+				return m, nil
+			}
+			m.dragMoved = true
+			if hit.Kind == view.HitWeekEvent {
+				m.dragEnd = hit.Occ.End.Minute() + hit.Occ.End.Hour()*60
+			} else {
+				m.dragEnd = hit.Minute
+			}
+		}
+		return m, nil
+	}
+
+	if ev.Action == tea.MouseActionRelease {
+		if m.dragging && m.dragMoved {
+			lo, hi := m.dragEnd, m.dragStart
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			if hi-lo >= 15 {
+				day := m.dragDay
+				m.dragging, m.dragMoved = false, false
+				m = m.quickAddRange(day, lo, hi)
+				return m, m.quickAdd.Input.Focus()
+			}
+		}
+		m.dragging, m.dragMoved = false, false
+		return m, nil
+	}
+
+	if ev.Action != tea.MouseActionPress || ev.Button != tea.MouseButtonLeft {
+		return m, nil
+	}
+
+	hit := m.hitAt(ev.X, ev.Y)
+	double := m.isDoubleClick(hit)
+	m.lastClick = hit
+	m.lastClickAt = time.Now()
+	m.dragging = false
+	m.dragDay = time.Time{}
+
+	switch hit.Kind {
+	case view.HitMiniDay:
+		m.cursor = startOfDay(hit.Day)
+	case view.HitCalRow:
+		if hit.Index >= 0 && hit.Index < len(m.db.Calendars) {
+			m.db.Calendars[hit.Index].Visible = !m.db.Calendars[hit.Index].Visible
+			if err := store.Save(m.db); err != nil {
+				m.toast = "Save failed: " + err.Error()
+				m.toastSeen = time.Now()
+			}
+		}
+	case view.HitUpcoming:
+		m.cursor = startOfDay(hit.Occ.Start)
+	case view.HitWeekDay:
+		m.cursor = startOfDay(hit.Day)
+	case view.HitWeekSlot:
+		m.cursor = startOfDay(hit.Day)
+		if double {
+			m.dragging = false
+			m.dragMoved = false
+			m = m.quickAddAt(hit.Day, hit.Minute)
+			return m, m.quickAdd.Input.Focus()
+		}
+		m.dragging = true
+		m.dragDay = hit.Day
+		m.dragStart = hit.Minute
+		m.dragEnd = hit.Minute + 15
+	case view.HitWeekAllDay:
+		m.cursor = startOfDay(hit.Day)
+		if double {
+			if hit.Occ.Event.ID != "" {
+				return m.openOccDetail(hit.Occ), nil
+			}
+			m = m.quickAddDay(hit.Day)
+			return m, m.quickAdd.Input.Focus()
+		}
+	case view.HitWeekEvent:
+		m.cursor = startOfDay(hit.Day)
+		if double {
+			return m.openOccDetail(hit.Occ), nil
+		}
+	case view.HitMonthDay:
+		m.cursor = startOfDay(hit.Day)
+		if double {
+			m = m.quickAddDay(hit.Day)
+			return m, m.quickAdd.Input.Focus()
+		}
+	case view.HitMonthEvent:
+		m.cursor = startOfDay(hit.Day)
+		if double {
+			return m.openOccDetail(hit.Occ), nil
+		}
+	case view.HitMonthMore:
+		m.cursor = startOfDay(hit.Day)
+		m.view = 2
+		m.toast = "Showing " + hit.Day.Format("Mon Jan 2")
+		m.toastSeen = time.Now()
+	case view.HitAgendaEvent:
+		m.cursor = startOfDay(hit.Day)
+		from, _ := m.rangeForView()
+		opts := m.currentOptions(from)
+		opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
+		if r := view.AgendaRowOf(opts, hit.Occ); r >= 0 {
+			m.agendaRow = r
+		}
+		if double {
+			return m.openOccDetail(hit.Occ), nil
+		}
+	}
+	return m, nil
+}
+
+// isDoubleClick reports whether hit repeats the previous click quickly.
+func (m Model) isDoubleClick(hit view.Hit) bool {
+	if m.lastClick.Kind != hit.Kind || time.Since(m.lastClickAt) > 600*time.Millisecond {
+		return false
+	}
+	return m.lastClick.Occ.Event.ID == hit.Occ.Event.ID && startOfDay(m.lastClick.Day).Equal(startOfDay(hit.Day))
+}
+
+// hitAt converts a screen cell into a view hit.
+func (m Model) hitAt(x, y int) view.Hit {
+	from, _ := m.rangeForView()
+	opts := m.currentOptions(from)
+	cx, cy := m.mainOrigin()
+	side, _ := m.layoutWidths()
+	if x < side {
+		upcoming := m.db.Occurrences(m.now, m.now.AddDate(0, 0, 60))
+		return view.SidebarHit(opts, upcoming, x, y)
+	}
+	if x == side {
+		return view.Hit{}
+	}
+	mx, my := x-cx, y-cy
+	opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
+	switch m.view {
+	case 1:
+		opts.From = m.monthGridStart(m.cursor)
+		return view.MonthHit(opts, mx, my)
+	case 2:
+		return view.AgendaHit(opts, my)
+	default:
+		return view.WeekHit(opts, mx, my)
+	}
+}
+
+func (m Model) bodyHeight() int {
+	h := m.height - 1
+	if h < 6 {
+		h = 6
+	}
+	return h
+}
+
+func (m Model) mainWidth() int {
+	_, main := m.layoutWidths()
+	return main
+}
+
+// layoutWidths returns the sidebar and main widths, shrinking the sidebar
+// first so a narrow terminal degrades instead of overflowing the screen.
+func (m Model) layoutWidths() (int, int) {
+	side := sidebarWidth
+	main := m.width - side - 1
+	if main < 34 {
+		// Give priority to the main pane below ~62 columns.
+		side = m.width - 34 - 1
+		if side < 14 {
+			side = 14
+		}
+		if side > sidebarWidth {
+			side = sidebarWidth
+		}
+		main = m.width - side - 1
+	}
+	if main < 12 {
+		main = 12
+	}
+	if side > m.width {
+		side = m.width
+	}
+	return side, main
+}
+
+func (m Model) rangeEnd(from time.Time) time.Time {
+	switch m.view {
+	case 1:
+		return from.AddDate(0, 0, 42)
+	case 2:
+		return from.AddDate(0, 0, 14)
+	default:
+		return from.AddDate(0, 0, 7)
+	}
+}
+
+func (m Model) shift(dir int) time.Time {
+	switch m.view {
+	case 0: // week
+		return m.cursor.AddDate(0, 0, 7*dir)
+	case 1: // month
+		loc := m.cursor.Location()
+		target := time.Date(m.cursor.Year(), m.cursor.Month()+time.Month(dir), 1, 0, 0, 0, 0, loc)
+		last := target.AddDate(0, 1, -1).Day()
+		day := m.cursor.Day()
+		if day > last {
+			day = last
+		}
+		return time.Date(target.Year(), target.Month(), day, 0, 0, 0, 0, loc)
+	default: // agenda
+		return m.cursor.AddDate(0, 0, 14*dir)
+	}
+}
+
+func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	key, isKey := msg.(tea.KeyMsg)
+	if isKey {
+		switch key.String() {
+		case "esc":
+			if m.modal == modalDetail && m.detail.Mode == DetailConfirmDelete {
+				m.detail.Mode = DetailView
+				return m, nil
+			}
+			if m.modal == modalThemes {
+				m.th = m.originalTheme()
+			}
+			m.modal = modalNone
+			m.quickAdd.Input.Blur()
+			m.search.Input.Blur()
+			return m, nil
+		case "ctrl+c":
+			return m, tea.Quit
+		}
+	}
+
+	if m.modal == modalSetup {
+		var cmd tea.Cmd
+		m.setup, cmd = m.setup.Update(msg)
+		return m, cmd
+	}
+	if m.modal == modalCalMgr {
+		var cmd tea.Cmd
+		m.calMgr, cmd = m.calMgr.Update(msg)
+		return m, cmd
+	}
+	if m.modal == modalICS {
+		var cmd tea.Cmd
+		m.icsModal, cmd = m.icsModal.Update(msg)
+		return m, cmd
+	}
+	if m.modal == modalDetail {
+		key, isKey := msg.(tea.KeyMsg)
+		if !isKey {
+			return m, nil
+		}
+		switch key.String() {
+		case "e":
+			ev := m.detail.Event
+			m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
+			m.modal = modalQuickAdd
+			return m, m.quickAdd.Input.Focus()
+		case "d":
+			m.detail.Mode = DetailConfirmDelete
+			return m, nil
+		case "y":
+			if m.detail.Mode == DetailConfirmDelete {
+				ev := m.detail.Event
+				if err := m.deleteEvent(ev.ID); err != nil {
+					m.toast = "Save failed: " + err.Error()
+				} else {
+					m.toast = "Deleted \"" + ev.Title + "\""
+				}
+				m.modal = modalNone
+				m.toastSeen = time.Now()
+			}
+			return m, nil
+		case "n":
+			m.detail.Mode = DetailView
+			return m, nil
+		}
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+	switch m.modal {
+	case modalQuickAdd:
+		if isKey && key.String() == "enter" {
+			m = m.saveQuickAdd()
+			return m, nil
+		}
+		m.quickAdd, cmd = m.quickAdd.Update(msg)
+		return m, cmd
+
+	case modalThemes:
+		m.themePick, cmd = m.themePick.Update(msg)
+		if isKey && key.String() == "enter" {
+			if t, ok := theme.ByName(m.themePick.ThemeName()); ok {
+				m.th = t
+				m.db.Settings.Theme = t.Name
+				if err := store.Save(m.db); err != nil {
+					m.toast = "Save failed: " + err.Error()
+				} else {
+					m.toast = "Theme: " + m.th.Name
+				}
+			} else {
+				m.toast = "Theme: " + m.th.Name
+			}
+			m.toastSeen = time.Now()
+			m.modal = modalNone
+			return m, cmd
+		}
+		// Live preview: follow the hovered selection.
+		if t, ok := theme.ByName(m.themePick.ThemeName()); ok {
+			m.th = t
+		}
+		return m, cmd
+
+	case modalSearch:
+		m.search, cmd = m.search.Update(msg)
+		if isKey && key.String() == "enter" {
+			if ev, ok := m.search.Selected(); ok {
+				m.cursor = startOfDay(ev.Start)
+				m.view = 2
+				m.toast = "Jumped to \"" + ev.Title + "\""
+				m.toastSeen = time.Now()
+			}
+			m.modal = modalNone
+			m.search.Input.Blur()
+		}
+		return m, cmd
+
+	case modalSettings:
+		m.settings, cmd = m.settings.Update(msg)
+		m.syncSettings()
+		return m, cmd
+
+	case modalHelp:
+		m.help, cmd = m.help.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) originalTheme() theme.Theme {
+	if t, ok := theme.ByName(m.themePick.Original); ok {
+		return t
+	}
+	return theme.Fallback()
+}
+
+func (m Model) saveQuickAdd() Model {
+	r := m.quickAdd.Draft()
+	if !r.Valid && m.quickAdd.EditID == "" {
+		// A drag-created range with no typed title still saves with a placeholder.
+		if strings.TrimSpace(m.quickAdd.Input.Value()) != "" {
+			r.Title = "New event"
+			r.Valid = true
+		}
+	}
+	if !r.Valid {
+		m.toast = "Type a title first"
+		m.toastSeen = time.Now()
+		return m
+	}
+	cal := r.Calendar
+	if cal == "" && m.quickAdd.EditID != "" {
+		cal = m.quickAdd.EditOriginal.Calendar
+	}
+	if cal == "" {
+		cal = m.defaultCalendar()
+	}
+	ev := model.Event{
+		ID:       store.ID(),
+		Title:    r.Title,
+		Calendar: cal,
+		Start:    r.Start,
+		End:      r.End,
+		AllDay:   r.AllDay,
+	}
+	if m.quickAdd.Expanded {
+		ev.Location = m.quickAdd.Location
+		if g := strings.TrimSpace(m.quickAdd.Guests); g != "" {
+			for _, part := range strings.Split(g, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					ev.Guests = append(ev.Guests, p)
+				}
+			}
+		}
+		ev.Recurrence = m.quickAdd.Recurrence
+	}
+
+	if m.quickAdd.EditID != "" {
+		// Edit keeps the id and any fields the composer did not touch.
+		ev.ID = m.quickAdd.EditID
+		orig := m.quickAdd.EditOriginal
+		if !m.quickAdd.Expanded {
+			ev.Location = orig.Location
+			ev.Guests = orig.Guests
+			ev.Recurrence = orig.Recurrence
+		}
+		// The composer round-trips the title through the natural-language
+		// parser, which strips date/time-looking words. If the user left the
+		// original title in front, keep it instead of the damaged remainder.
+		if in := m.quickAdd.Input.Value(); ev.Title != orig.Title &&
+			strings.HasPrefix(in, orig.Title) &&
+			(strings.HasPrefix(orig.Title, ev.Title) || strings.HasSuffix(orig.Title, ev.Title)) {
+			ev.Title = orig.Title
+		}
+		// No composer field edits the recurrence end; never drop it.
+		ev.RecUntil = orig.RecUntil
+		for i := range m.db.Events {
+			if m.db.Events[i].ID == ev.ID {
+				m.db.Events[i] = ev
+				break
+			}
+		}
+		if err := store.Save(m.db); err != nil {
+			m.toast = "Save failed: " + err.Error()
+		} else {
+			m.toast = "Updated \"" + ev.Title + "\""
+		}
+	} else {
+		m.db.Events = append(m.db.Events, ev)
+		if err := store.Save(m.db); err != nil {
+			m.toast = "Save failed: " + err.Error()
+		} else {
+			m.toast = "Added \"" + ev.Title + "\""
+		}
+	}
+	m.toastSeen = time.Now()
+	m.cursor = startOfDay(ev.Start)
+	m.modal = modalNone
+	m.quickAdd.Input.Blur()
+	return m
+}
+
+// deleteEvent removes an event by id and persists.
+func (m *Model) deleteEvent(id string) error {
+	kept := m.db.Events[:0]
+	for _, ev := range m.db.Events {
+		if ev.ID != id {
+			kept = append(kept, ev)
+		}
+	}
+	m.db.Events = kept
+	return store.Save(m.db)
+}
+
+func (m Model) defaultCalendar() string {
+	for _, c := range m.db.Calendars {
+		if c.Visible {
+			return c.Name
+		}
+	}
+	if len(m.db.Calendars) > 0 {
+		return m.db.Calendars[0].Name
+	}
+	return "Personal"
+}
+
+func (m *Model) syncSettings() {
+	for i, item := range m.settings.Items {
+		for ci := range m.db.Calendars {
+			if item == m.db.Calendars[ci].Name {
+				if i < len(m.settings.Values) {
+					m.db.Calendars[ci].Visible = m.settings.Values[i] == "on"
+				}
+			}
+		}
+	}
+	for i, item := range m.settings.Items {
+		if i >= len(m.settings.Values) {
+			break
+		}
+		switch item {
+		case "Start week on":
+			if m.settings.Values[i] == "sunday" {
+				m.db.Settings.WeekStart = 1
+			} else {
+				m.db.Settings.WeekStart = 0
+			}
+		case "Default view":
+			switch m.settings.Values[i] {
+			case "month":
+				m.db.Settings.DefaultView = 1
+			case "agenda":
+				m.db.Settings.DefaultView = 2
+			default:
+				m.db.Settings.DefaultView = 0
+			}
+		}
+	}
+	if err := store.Save(m.db); err != nil {
+		m.toast = "Save failed: " + err.Error()
+		m.toastSeen = time.Now()
+	}
+}
+
+func (m Model) View() string {
+	if m.width == 0 || m.height == 0 {
+		return "loading…"
+	}
+	w, h := m.width, m.height
+	bodyH := h - 1
+	if bodyH < 6 {
+		bodyH = 6
+	}
+
+	sideW, mainW := m.layoutWidths()
+
+	from, to := m.rangeForView()
+	occs := m.db.Occurrences(from, to)
+
+	opts := view.Options{
+		Now:       m.now,
+		Cursor:    m.cursor,
+		From:      from,
+		Width:     mainW,
+		Height:    bodyH,
+		Events:    occs,
+		Cals:      m.db.Calendars,
+		Theme:     m.th,
+		AgendaRow: m.agendaRow,
+		WeekStart: m.db.Settings.WeekStart,
+	}
+	if m.dragging {
+		opts.SelDay = m.dragDay
+		lo, hi := m.dragStart, m.dragEnd
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		opts.SelFrom = lo
+		opts.SelTo = hi
+		opts.Selecting = true
+	}
+
+	var main string
+	switch m.view {
+	case 1:
+		opts.From = m.monthGridStart(m.cursor)
+		main = view.Month(opts)
+	case 2:
+		main = view.Agenda(opts)
+	default:
+		main = view.Week(opts)
+	}
+
+	upcoming := m.db.Occurrences(m.now, m.now.AddDate(0, 0, 60))
+	side := view.Sidebar(opts, sideW, upcoming)
+	divider := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(m.th.Border)).
+		Background(lipgloss.Color(m.th.Bg)).
+		Render(vline(bodyH))
+
+	row := joinHorizontal(side, divider, main)
+	status := view.StatusBar(m.th, w, m.statusLeft(), m.statusRight())
+	base := row + "\n" + status
+
+	if m.modal != modalNone {
+		return m.overlayModal(base, w, h)
+	}
+	return base
+}
+
+func vline(h int) string {
+	lines := make([]string, h)
+	for i := range lines {
+		lines[i] = "│"
+	}
+	return strings.Join(lines, "\n")
+}
+
+func joinHorizontal(panes ...string) string {
+	split := make([][]string, len(panes))
+	max := 0
+	for i, p := range panes {
+		split[i] = strings.Split(p, "\n")
+		if len(split[i]) > max {
+			max = len(split[i])
+		}
+	}
+	var b strings.Builder
+	for row := 0; row < max; row++ {
+		for i := range split {
+			if row < len(split[i]) {
+				b.WriteString(split[i][row])
+			}
+		}
+		if row < max-1 {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func (m Model) overlayModal(base string, w, h int) string {
+	var body, title, hints string
+	bw, bh := w-10, h-6
+	if bw > 84 {
+		bw = 84
+	}
+	if bw < 40 {
+		bw = 40
+	}
+	if bw > w {
+		bw = w
+	}
+	if bh > h-1 {
+		bh = h - 1
+	}
+
+	switch m.modal {
+	case modalQuickAdd:
+		title, hints = "Quick add", "enter save  tab more details  esc close"
+		bh = 10
+		if m.quickAdd.Expanded {
+			bh = 16
+		}
+		if bh > h-1 {
+			bh = h - 1
+		}
+		body = m.quickAdd.View(m.th, bw-4, bh-2)
+	case modalThemes:
+		title, hints = "Themes", "enter keep  esc back"
+		if bh > 24 {
+			bh = 24
+		}
+		body = m.themePick.View(m.th, bw-4, bh-2)
+	case modalSearch:
+		title, hints = "Search", "enter open  esc close"
+		if bh > 16 {
+			bh = 16
+		}
+		body = m.search.View(m.th, bw-4, bh-2)
+	case modalSettings:
+		title, hints = "Settings", "space toggle  esc close"
+		if bh > 16 {
+			bh = 16
+		}
+		body = m.settings.View(m.th, bw-4, bh-2)
+	case modalHelp:
+		title, hints = "Help", "esc close"
+		if bh > 24 {
+			bh = 24
+		}
+		body = m.help.View(m.th, bw-4, bh-2)
+	case modalSetup:
+		return overlay(base, m.setup.View(m.th), w, h)
+	case modalCalMgr:
+		title, hints = "Calendars", "a add · r rename · space color · d delete · esc close"
+		bh = 16
+		if bh > h-1 {
+			bh = h - 1
+		}
+		body = m.calMgr.View(m.th, bw-4, bh-2)
+	case modalICS:
+		title, hints = "Import / Export .ics", "tab mode · enter run · esc close"
+		bh = 16
+		if bh > h-1 {
+			bh = h - 1
+		}
+		body = m.icsModal.View(m.th, bw-4, bh-2)
+	case modalDetail:
+		title, hints = "Event", "e edit  d delete  esc close"
+		bh = 14
+		if bh > h-1 {
+			bh = h - 1
+		}
+		body = m.detail.View(m.th, bw-4, bh-2)
+	}
+	box := Frame(m.th, title, hints, body, bw, bh)
+	return overlay(base, box, w, h)
+}
+
+func (m *Model) pushUndo(label string) {
+	evs := make([]model.Event, len(m.db.Events))
+	copy(evs, m.db.Events)
+	cals := make([]model.Calendar, len(m.db.Calendars))
+	copy(cals, m.db.Calendars)
+	m.undoStack = append(m.undoStack, undoEntry{
+		label:     label,
+		events:    evs,
+		calendars: cals,
+	})
+	if len(m.undoStack) > 20 {
+		m.undoStack = m.undoStack[len(m.undoStack)-20:]
+	}
+}
+
+func (m *Model) popUndo() {
+	if len(m.undoStack) == 0 {
+		m.toast = "Nothing to undo"
+		m.toastSeen = m.now
+		return
+	}
+	top := m.undoStack[len(m.undoStack)-1]
+	m.undoStack = m.undoStack[:len(m.undoStack)-1]
+	m.db.Events = top.events
+	m.db.Calendars = top.calendars
+	_ = store.Save(m.db)
+	m.toast = "Undid: " + top.label
+	m.toastSeen = m.now
+}
+
+func (m Model) statusLeft() string {
+	if m.toast != "" {
+		return "✓ " + m.toast
+	}
+	next := ""
+	for _, o := range m.db.Occurrences(m.now, m.now.AddDate(0, 0, 14)) {
+		if o.End.After(m.now) || o.AllDay {
+			next = o.Event.Title
+			if !o.AllDay && o.Start.After(m.now) {
+				next += " in " + untilLabel(o.Start.Sub(m.now))
+			}
+			break
+		}
+	}
+	s := "● On this computer"
+	if next != "" {
+		s += " · next: " + next
+	}
+	return s
+}
+
+// untilLabel renders a positive duration as "8h 40m", "3d 2h" or "12m".
+func untilLabel(d time.Duration) string {
+	if d < time.Minute {
+		return "now"
+	}
+	mins := int(d.Minutes())
+	days := mins / (60 * 24)
+	hours := (mins % (60 * 24)) / 60
+	m := mins % 60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case hours > 0:
+		if m == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, m)
+	default:
+		return fmt.Sprintf("%dm", m)
+	}
+}
+
+func (m Model) statusRight() string {
+	return "/ search  T themes  S settings  ? help"
+}
+
+func (m Model) rangeForView() (time.Time, time.Time) {
+	switch m.view {
+	case 1:
+		s := m.monthGridStart(m.cursor)
+		return s, s.AddDate(0, 0, 42)
+	case 2:
+		s := startOfDay(m.cursor)
+		return s, s.AddDate(0, 0, 14)
+	default:
+		s := m.weekStartOf(m.cursor)
+		return s, s.AddDate(0, 0, 7)
+	}
+}
+
+func startOfDay(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+}
+
+// weekStartOf is the model-side twin of the view's week start, honouring the
+// saved WeekStart setting.
+func (m Model) weekStartOf(t time.Time) time.Time {
+	d := startOfDay(t)
+	if m.db.Settings.WeekStart == 1 {
+		return d.AddDate(0, 0, -int(d.Weekday()))
+	}
+	wd := int(d.Weekday())
+	if wd == 0 {
+		wd = 7
+	}
+	return d.AddDate(0, 0, -(wd - 1))
+}
+
+func (m Model) monthGridStart(t time.Time) time.Time {
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
+	return m.weekStartOf(first)
+}

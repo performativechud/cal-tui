@@ -1,0 +1,474 @@
+// Package store persists the calendar as an ICS file plus a state.json.
+package store
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"cal-tui/internal/model"
+)
+
+// Path returns the ICS file location: $XDG_DATA_HOME or ~/.local/share.
+func Path() string {
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			home = "."
+		}
+		base = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(base, "cal-tui", "calendar.ics")
+}
+
+// ImportICS reads events from an external .ics file and assigns them to targetCalendar.
+func ImportICS(path, targetCalendar string) ([]model.Event, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	evs, _ := parseICS(string(data))
+	for i := range evs {
+		if evs[i].ID == "" {
+			evs[i].ID = ID()
+		}
+		if targetCalendar != "" {
+			evs[i].Calendar = targetCalendar
+		}
+	}
+	return evs, nil
+}
+
+// ExportICS writes events (optionally filtered to one calendar) to a .ics file.
+func ExportICS(path string, db *model.DB, calendarFilter string) error {
+	sub := &model.DB{
+		Calendars: db.Calendars,
+	}
+	for _, e := range db.Events {
+		if calendarFilter == "" || e.Calendar == calendarFilter {
+			sub.Events = append(sub.Events, e)
+		}
+	}
+	return os.WriteFile(path, []byte(renderICS(sub)), 0o644)
+}
+
+func statePath() string {
+	return filepath.Join(filepath.Dir(Path()), "state.json")
+}
+
+// Load reads the database. A missing file returns an empty DB so the UI can run first-time setup.
+func Load() (*model.DB, error) {
+	db := &model.DB{}
+	data, err := os.ReadFile(Path())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return &model.DB{
+				Settings: model.Settings{Theme: "Match Omarchy (Retro Stripes)"},
+			}, nil
+		}
+		return nil, err
+	}
+	evs, cals := parseICS(string(data))
+	db.Events = evs
+	db.Calendars = cals
+	if s, err := loadState(); err == nil {
+		db.Settings = s.Settings
+		for name, visible := range s.Visible {
+			for i := range db.Calendars {
+				if db.Calendars[i].Name == name {
+					db.Calendars[i].Visible = visible
+				}
+			}
+		}
+	}
+	return db, nil
+}
+
+// Lock prevents two cal-tui processes from writing the same data. The returned
+// func releases the lock; the OS drops it when the process exits.
+func Lock() (func(), error) {
+	dir := filepath.Dir(Path())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("another cal-tui is already running")
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
+}
+
+// Save writes the ICS file and state.json atomically.
+func Save(db *model.DB) error {
+	if err := os.MkdirAll(filepath.Dir(Path()), 0o755); err != nil {
+		return err
+	}
+	if err := writeAtomic(Path(), []byte(renderICS(db))); err != nil {
+		return err
+	}
+	st := state{Settings: db.Settings, Visible: map[string]bool{}}
+	for _, c := range db.Calendars {
+		st.Visible[c.Name] = c.Visible
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(statePath(), data)
+}
+
+// ID returns a random event id like "ev_1a2b3c4d".
+func ID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("ev_%08x", time.Now().UnixNano())
+	}
+	return "ev_" + hex.EncodeToString(b[:])
+}
+
+// Seed builds demo data relative to now.
+func Seed(now time.Time) *model.DB {
+	db := &model.DB{Calendars: defaultCalendars(), Settings: model.Settings{Theme: "Match Omarchy (Retro Stripes)"}}
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	at := func(d int, h, m int) time.Time {
+		return day.AddDate(0, 0, d).Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute)
+	}
+	allday := func(d int) time.Time { return day.AddDate(0, 0, d) }
+	monday := day.AddDate(0, 0, -int(day.Weekday())+1)
+
+	events := []model.Event{
+		{ID: ID(), Title: "Standup", Calendar: "Work", Start: at(0, 9, 30), End: at(0, 9, 45), Recurrence: model.Weekdays, Location: "Meet"},
+		{ID: ID(), Title: "Coffee with Alex", Calendar: "Personal", Start: at(0, 10, 0), End: at(0, 11, 0), Location: "Blue Bottle"},
+		{ID: ID(), Title: "Design review", Calendar: "Work", Start: at(0, 10, 30), End: at(0, 11, 30), Guests: []string{"alex@example.com"}},
+		{ID: ID(), Title: "Gym", Calendar: "Personal", Start: at(1, 18, 0), End: at(1, 19, 0), Recurrence: model.Daily},
+		{ID: ID(), Title: "Dentist", Calendar: "Family", Start: at(2, 14, 0), End: at(2, 15, 0), Location: "Smile Clinic"},
+		{ID: ID(), Title: "Project deadline", Calendar: "Work", Start: allday(3), End: allday(4), AllDay: true},
+		{ID: ID(), Title: "Soccer practice", Calendar: "Family", Start: at(4, 17, 0), End: at(4, 18, 30), Recurrence: model.Weekly},
+		{ID: ID(), Title: "Public holiday", Calendar: "Holidays", Start: allday(5), End: allday(6), AllDay: true},
+		{ID: ID(), Title: "Book club", Calendar: "Personal", Start: at(6, 19, 0), End: at(6, 20, 30), Guests: []string{"sam@example.com", "jo@example.com"}},
+		{ID: ID(), Title: "1:1 with manager", Calendar: "Work", Start: at(8, 11, 0), End: at(8, 11, 30), Recurrence: model.Weekly},
+		{ID: ID(), Title: "Family dinner", Calendar: "Family", Start: at(9, 18, 30), End: at(9, 20, 0), Location: "Home"},
+		{ID: ID(), Title: "Quarterly planning", Calendar: "Work", Start: at(12, 10, 0), End: at(12, 12, 0), Recurrence: model.Monthly},
+	}
+	// Anchor the weekly recurring events to the current week's Monday.
+	for i := range events {
+		if events[i].Recurrence == model.Weekly && strings.Contains(events[i].Title, "Soccer") {
+			events[i].Start = monday.AddDate(0, 0, 3).Add(17 * time.Hour)
+			events[i].End = events[i].Start.Add(90 * time.Minute)
+		}
+	}
+	db.Events = events
+	return db
+}
+
+func defaultCalendars() []model.Calendar {
+	return []model.Calendar{
+		{Name: "Personal", Slot: "peach", Visible: true},
+		{Name: "Work", Slot: "blue", Visible: true},
+		{Name: "Family", Slot: "green", Visible: true},
+		{Name: "Holidays", Slot: "red", Visible: true},
+	}
+}
+
+type state struct {
+	Settings model.Settings  `json:"settings"`
+	Visible  map[string]bool `json:"visible"`
+}
+
+func loadState() (state, error) {
+	var s state
+	data, err := os.ReadFile(statePath())
+	if err != nil {
+		return s, err
+	}
+	err = json.Unmarshal(data, &s)
+	return s, err
+}
+
+func writeAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+func renderICS(db *model.DB) string {
+	var b strings.Builder
+	writeLine(&b, "BEGIN:VCALENDAR")
+	writeLine(&b, "VERSION:2.0")
+	writeLine(&b, "PRODID:-//cal-tui//EN")
+	for _, c := range db.Calendars {
+		writeLine(&b, "X-CAL-TUI-CALENDAR:"+escapeText(c.Name)+";"+c.Slot+";"+boolFlag(c.Visible))
+	}
+	sorted := append([]model.Event(nil), db.Events...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Start.Before(sorted[j].Start) })
+	for _, ev := range sorted {
+		writeLine(&b, "BEGIN:VEVENT")
+		writeLine(&b, "UID:"+escapeText(ev.ID))
+		writeLine(&b, "DTSTART:"+icsTime(ev.Start))
+		writeLine(&b, "DTEND:"+icsTime(ev.End))
+		writeLine(&b, "SUMMARY:"+escapeText(ev.Title))
+		if ev.Location != "" {
+			writeLine(&b, "LOCATION:"+escapeText(ev.Location))
+		}
+		writeLine(&b, "X-CAL-TUI-CALENDAR:"+escapeText(ev.Calendar))
+		writeLine(&b, "X-CAL-TUI-ALLDAY:"+boolFlag(ev.AllDay))
+		if len(ev.Guests) > 0 {
+			writeLine(&b, "DESCRIPTION:"+escapeText(strings.Join(ev.Guests, ",")))
+		}
+		if rule := icsRule(ev); rule != "" {
+			writeLine(&b, "RRULE:"+rule)
+		}
+		writeLine(&b, "END:VEVENT")
+	}
+	writeLine(&b, "END:VCALENDAR")
+	return b.String()
+}
+
+func icsRule(ev model.Event) string {
+	var freq string
+	switch ev.Recurrence {
+	case model.Daily:
+		freq = "FREQ=DAILY"
+	case model.Weekly:
+		freq = "FREQ=WEEKLY"
+	case model.Monthly:
+		freq = "FREQ=MONTHLY"
+	case model.Yearly:
+		freq = "FREQ=YEARLY"
+	case model.Weekdays:
+		freq = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+	default:
+		return ""
+	}
+	if !ev.RecUntil.IsZero() {
+		freq += ";UNTIL=" + icsTime(ev.RecUntil)
+	}
+	return freq
+}
+
+func parseICS(text string) ([]model.Event, []model.Calendar) {
+	// Unfold continuation lines (leading space or tab).
+	var lines []string
+	sc := bufio.NewScanner(strings.NewReader(text))
+	for sc.Scan() {
+		line := strings.TrimSuffix(sc.Text(), "\r")
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') && len(lines) > 0 {
+			lines[len(lines)-1] += line[1:]
+			continue
+		}
+		lines = append(lines, line)
+	}
+
+	var events []model.Event
+	var cals []model.Calendar
+	var cur *model.Event
+	inEvent := false
+
+	for _, line := range lines {
+		switch {
+		case line == "BEGIN:VEVENT":
+			cur = &model.Event{}
+			inEvent = true
+			continue
+		case line == "END:VEVENT":
+			if cur != nil {
+				if cur.End.IsZero() || !cur.End.After(cur.Start) {
+					if cur.AllDay {
+						cur.End = cur.Start.AddDate(0, 0, 1)
+					} else {
+						cur.End = cur.Start.Add(45 * time.Minute)
+					}
+				}
+				events = append(events, *cur)
+			}
+			cur = nil
+			inEvent = false
+			continue
+		}
+		key, val, ok := splitProp(line)
+		if !ok {
+			continue
+		}
+		if inEvent && cur != nil {
+			switch key {
+			case "UID":
+				cur.ID = unescapeText(val)
+			case "SUMMARY":
+				cur.Title = unescapeText(val)
+			case "LOCATION":
+				cur.Location = unescapeText(val)
+			case "DESCRIPTION":
+				if v := unescapeText(val); v != "" {
+					cur.Guests = strings.Split(v, ",")
+				}
+			case "DTSTART":
+				if t, ok := parseICSDate(val); ok {
+					cur.Start = t
+				}
+			case "DTEND":
+				if t, ok := parseICSDate(val); ok {
+					cur.End = t
+				}
+			case "RRULE":
+				cur.Recurrence, cur.RecUntil = parseRule(val)
+			case "X-CAL-TUI-CALENDAR":
+				cur.Calendar = unescapeText(val)
+			case "X-CAL-TUI-ALLDAY":
+				cur.AllDay = val == "1" || strings.EqualFold(val, "true")
+			}
+			continue
+		}
+		if key == "X-CAL-TUI-CALENDAR" {
+			parts := strings.Split(val, ";")
+			if len(parts) >= 3 {
+				cals = append(cals, model.Calendar{
+					Name:    unescapeText(parts[0]),
+					Slot:    parts[1],
+					Visible: parts[2] == "1" || strings.EqualFold(parts[2], "true"),
+				})
+			}
+		}
+	}
+	return events, cals
+}
+
+func splitProp(line string) (string, string, bool) {
+	idx := strings.IndexByte(line, ':')
+	if idx < 0 {
+		return "", "", false
+	}
+	key := line[:idx]
+	// Strip parameters such as ;TZID=... from the key.
+	if semi := strings.IndexByte(key, ';'); semi >= 0 {
+		key = key[:semi]
+	}
+	return strings.ToUpper(key), line[idx+1:], true
+}
+
+func parseRule(val string) (model.Recurrence, time.Time) {
+	var rec model.Recurrence
+	var until time.Time
+	for _, part := range strings.Split(val, ";") {
+		part = strings.TrimSpace(part)
+		switch {
+		case strings.HasPrefix(part, "FREQ="):
+			switch strings.ToUpper(part[5:]) {
+			case "DAILY":
+				rec = model.Daily
+			case "WEEKLY":
+				rec = model.Weekly
+			case "MONTHLY":
+				rec = model.Monthly
+			case "YEARLY":
+				rec = model.Yearly
+			}
+		case strings.HasPrefix(part, "BYDAY="):
+			if strings.ToUpper(part[6:]) == "MO,TU,WE,TH,FR" {
+				rec = model.Weekdays
+			}
+		case strings.HasPrefix(part, "UNTIL="):
+			if t, ok := parseICSDate(part[6:]); ok {
+				until = t
+			}
+		}
+	}
+	return rec, until
+}
+
+func parseICSDate(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	// Accept trailing Z by ignoring UTC handling; times are local.
+	s = strings.TrimSuffix(s, "Z")
+	layouts := []string{"20060102T150405", "20060102T1504", "20060102"}
+	for _, layout := range layouts {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func icsTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 {
+		return t.Format("20060102")
+	}
+	return t.Format("20060102T150405")
+}
+
+func boolFlag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func writeLine(b *strings.Builder, s string) {
+	b.WriteString(s)
+	b.WriteString("\r\n")
+}
+
+func escapeText(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, ";", "\\;")
+	s = strings.ReplaceAll(s, ",", "\\,")
+	s = strings.ReplaceAll(s, "\n", "\\n")
+	return s
+}
+
+func unescapeText(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			switch s[i] {
+			case 'n', 'N':
+				b.WriteByte('\n')
+			case ',', ';', '\\':
+				b.WriteByte(s[i])
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(s[i])
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}

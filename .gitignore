@@ -1,0 +1,14 @@
+# Binaries
+cal-tui
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary & coverage
+*.test
+*.out
+
+# Go workspace
+go.work

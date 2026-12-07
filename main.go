@@ -1,0 +1,32 @@
+package main
+
+import (
+	"fmt"
+	"os"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"cal-tui/internal/store"
+	"cal-tui/internal/ui"
+)
+
+func main() {
+	unlock, err := store.Lock()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cal-tui: %v\n", err)
+		os.Exit(1)
+	}
+	defer unlock()
+
+	db, err := store.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cal-tui: cannot load calendar: %v\n", err)
+		os.Exit(1)
+	}
+
+	p := tea.NewProgram(ui.New(db), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "cal-tui: %v\n", err)
+		os.Exit(1)
+	}
+}
