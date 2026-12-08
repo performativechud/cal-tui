@@ -76,6 +76,40 @@ func TestDefaultViewOnStartup(t *testing.T) {
 	}
 }
 
+func TestReminderSettingCyclesAndPersists(t *testing.T) {
+	tempStore(t)
+	m := newTestModel(t)
+	m = press(m, "S")
+	m.settings.Row = settingsRow(t, m, "Reminder")
+	if got := m.settings.Values[m.settings.Row]; got != "10 min" {
+		t.Fatalf("default reminder = %q, want 10 min", got)
+	}
+	m = update(m, tea.KeyMsg{Type: tea.KeySpace})
+	if m.db.Settings.ReminderMinutes == nil || *m.db.Settings.ReminderMinutes != 15 {
+		t.Fatalf("ReminderMinutes = %v, want 15", m.db.Settings.ReminderMinutes)
+	}
+	// Cycle to "off".
+	for i := 0; i < 2; i++ {
+		m = update(m, tea.KeyMsg{Type: tea.KeySpace})
+	}
+	if got := m.settings.Values[m.settings.Row]; got != "off" {
+		t.Fatalf("reminder = %q, want off", got)
+	}
+	if m.db.Settings.ReminderMinutes == nil || *m.db.Settings.ReminderMinutes != 0 {
+		t.Fatalf("ReminderMinutes = %v, want pointer to 0", m.db.Settings.ReminderMinutes)
+	}
+	if lead := m.db.Settings.ReminderLead(); lead != 0 {
+		t.Errorf("ReminderLead = %s, want 0", lead)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Settings.ReminderMinutes == nil || *loaded.Settings.ReminderMinutes != 0 {
+		t.Errorf("reloaded ReminderMinutes = %v, want pointer to 0", loaded.Settings.ReminderMinutes)
+	}
+}
+
 func TestDoubleClickMonthCellOpensQuickAdd(t *testing.T) {
 	m := newTestModel(t)
 	m = press(m, "2")

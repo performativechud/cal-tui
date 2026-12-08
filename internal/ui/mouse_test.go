@@ -33,7 +33,12 @@ func TestDetailDeleteRemovesEvent(t *testing.T) {
 		t.Skip("no event on today in seed")
 	}
 	before := len(m.db.Events)
-	m = press(m, "enter", "d", "y")
+	m = press(m, "enter")
+	if m.detail.Event.Recurrence != model.Once {
+		m = press(m, "d", "a")
+	} else {
+		m = press(m, "d", "y")
+	}
 	if m.modal != modalNone {
 		t.Errorf("modal = %v after delete, want none", m.modal)
 	}
@@ -41,15 +46,24 @@ func TestDetailDeleteRemovesEvent(t *testing.T) {
 		t.Errorf("events = %d, want %d", len(m.db.Events), before-1)
 	}
 	for _, e := range m.db.Events {
-		if e.ID == ev.ID {
-			t.Errorf("event %q still present after delete", ev.Title)
+		if e.ID == ev.Event.ID {
+			t.Errorf("event %q still present after delete", ev.Event.Title)
 		}
 	}
 }
 
 func TestDetailDeleteCancel(t *testing.T) {
 	m := newTestModel(t)
-	m = press(m, "t", "enter", "d", "n")
+	m = press(m, "t", "enter")
+	if m.detail.Event.Recurrence != model.Once {
+		m = press(m, "d")
+		if m.detail.Mode != DetailDeleteScope {
+			t.Fatalf("mode = %v, want delete scope", m.detail.Mode)
+		}
+	} else {
+		m = press(m, "d")
+	}
+	m = press(m, "n")
 	if m.modal != modalDetail {
 		t.Errorf("modal = %v after cancel, want detail", m.modal)
 	}
@@ -67,7 +81,11 @@ func TestDetailEscCancelsDelete(t *testing.T) {
 		t.Skip("no event on today in seed")
 	}
 	m = press(m, "enter", "d")
-	if m.detail.Mode != DetailConfirmDelete {
+	if m.detail.Event.Recurrence != model.Once {
+		if m.detail.Mode != DetailDeleteScope {
+			t.Fatalf("mode = %v, want delete scope", m.detail.Mode)
+		}
+	} else if m.detail.Mode != DetailConfirmDelete {
 		t.Fatalf("mode = %v, want confirm", m.detail.Mode)
 	}
 	m = press(m, "esc")
@@ -87,12 +105,17 @@ func TestDetailEditPrefillsAndSaves(t *testing.T) {
 	if !ok {
 		t.Skip("no event on today in seed")
 	}
-	m = press(m, "enter", "e")
+	m = press(m, "enter")
+	if m.detail.Event.Recurrence != model.Once {
+		m = press(m, "e", "a")
+	} else {
+		m = press(m, "e")
+	}
 	if m.modal != modalQuickAdd {
 		t.Fatalf("modal = %v, want quick add", m.modal)
 	}
-	if m.quickAdd.EditID != ev.ID {
-		t.Errorf("EditID = %q, want %q", m.quickAdd.EditID, ev.ID)
+	if m.quickAdd.EditID != ev.Event.ID {
+		t.Errorf("EditID = %q, want %q", m.quickAdd.EditID, ev.Event.ID)
 	}
 	if m.quickAdd.Input.Value() == "" {
 		t.Error("edit composer input is empty")
@@ -104,18 +127,18 @@ func TestDetailEditPrefillsAndSaves(t *testing.T) {
 	}
 	var found model.Event
 	for _, e := range m.db.Events {
-		if e.ID == ev.ID {
+		if e.ID == ev.Event.ID {
 			found = e
 		}
 	}
 	if found.ID == "" {
 		t.Fatal("edited event missing from db")
 	}
-	if found.Title != "Standup renamed" && found.Title != ev.Title+" renamed" {
-		t.Errorf("title = %q, want %q", found.Title, ev.Title+" renamed")
+	if found.Title != "Standup renamed" && found.Title != ev.Event.Title+" renamed" {
+		t.Errorf("title = %q, want %q", found.Title, ev.Event.Title+" renamed")
 	}
-	if n := countID(m.db.Events, ev.ID); n != 1 {
-		t.Errorf("id %q appears %d times, want 1", ev.ID, n)
+	if n := countID(m.db.Events, ev.Event.ID); n != 1 {
+		t.Errorf("id %q appears %d times, want 1", ev.Event.ID, n)
 	}
 }
 

@@ -34,6 +34,19 @@ type Event struct {
 	Guests     []string
 	Recurrence Recurrence
 	RecUntil   time.Time // zero = forever
+
+	// TZID is the IANA zone an imported event came from. Start and End hold
+	// the same instant in time.Local; the zone is kept for export.
+	TZID string
+
+	// SeriesID and RecurrenceID mark an override that replaces one instance
+	// of a recurring series. SeriesID is the parent event id and
+	// RecurrenceID is the original instance start.
+	SeriesID     string
+	RecurrenceID time.Time
+
+	// ExDates are instance starts removed from this series.
+	ExDates []time.Time
 }
 
 // Occurrence is one materialized instance of an event.
@@ -49,6 +62,18 @@ type Settings struct {
 	Theme       string `json:"theme"`
 	DefaultView int    `json:"default_view"` // 0 week, 1 month, 2 agenda
 	WeekStart   int    `json:"week_start"`   // 0 Monday (default), 1 Sunday
+
+	// ReminderMinutes is minutes before an event to notify. nil means the
+	// default of 10; zero disables reminders.
+	ReminderMinutes *int `json:"reminder_minutes,omitempty"`
+}
+
+// ReminderLead returns the configured reminder lead, or the 10 minute default.
+func (s Settings) ReminderLead() time.Duration {
+	if s.ReminderMinutes == nil {
+		return 10 * time.Minute
+	}
+	return time.Duration(*s.ReminderMinutes) * time.Minute
 }
 
 // DB is the whole calendar database.

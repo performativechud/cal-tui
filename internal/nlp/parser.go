@@ -61,6 +61,8 @@ func Parse(input string, now time.Time, calendars []string) Result {
 	var dur time.Duration
 	durSet := false
 	allDay := false
+	var endDay time.Time
+	rangeSet := false
 
 	consume := func(i int, n int) {
 		for k := i; k < i+n && k < len(words); k++ {
@@ -154,6 +156,15 @@ func Parse(input string, now time.Time, calendars []string) Result {
 			continue
 		}
 
+		// Explicit date range: "Jan 5 - 7" or "Jan 30 - Feb 2".
+		if d1, d2, n, ok := parseDateRange(words, i, now); ok {
+			day = d1
+			endDay = d2
+			daySet, rangeSet = true, true
+			consume(i, n)
+			continue
+		}
+
 		// Explicit date: ISO, slash, month/day or day+month across tokens.
 		if d, n, ok := parseDate(words, i, now); ok {
 			day = d
@@ -226,10 +237,13 @@ func Parse(input string, now time.Time, calendars []string) Result {
 		day = truncDay(now)
 	}
 
-	if allDay {
+	if allDay || rangeSet {
 		res.AllDay = true
 		res.Start = day
 		res.End = day.AddDate(0, 0, 1)
+		if rangeSet && endDay.After(day) {
+			res.End = endDay.AddDate(0, 0, 1)
+		}
 		return res
 	}
 
@@ -377,6 +391,61 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 		}
 	}
 	return time.Time{}, 0, false
+}
+
+// parseDateRange parses "Jan 5 - 7", "Jan 30 - Feb 2" or two ISO dates joined
+// by a dash or "to". The end date is inclusive.
+func parseDateRange(words []string, i int, now time.Time) (time.Time, time.Time, int, bool) {
+	// Same-month compact form: "Jan 5-7" or "Jan 5–7".
+	if m, ok := monthNames[strings.ToLower(words[i])]; ok && i+1 < len(words) {
+		if a, b, ok := parseDayRangeToken(words[i+1]); ok {
+			y := now.Year()
+			if validDay(y, m, a) && validDay(y, m, b) && b >= a {
+				return time.Date(y, m, a, 0, 0, 0, 0, time.Local),
+					time.Date(y, m, b, 0, 0, 0, 0, time.Local), 2, true
+			}
+		}
+	}
+	d1, n1, ok := parseDate(words, i, now)
+	if !ok || i+n1 >= len(words) {
+		return time.Time{}, time.Time{}, 0, false
+	}
+	sep := strings.ToLower(words[i+n1])
+	if sep != "-" && sep != "\u2013" && sep != "to" {
+		return time.Time{}, time.Time{}, 0, false
+	}
+	j := i + n1 + 1
+	if j >= len(words) {
+		return time.Time{}, time.Time{}, 0, false
+	}
+	if d2, n2, ok := parseDate(words, j, now); ok {
+		if !d2.After(d1) {
+			d2 = d2.AddDate(1, 0, 0)
+		}
+		return d1, d2, n1 + 1 + n2, true
+	}
+	if day, err := strconv.Atoi(words[j]); err == nil && validDay(d1.Year(), d1.Month(), day) {
+		d2 := time.Date(d1.Year(), d1.Month(), day, 0, 0, 0, 0, d1.Location())
+		if day < d1.Day() {
+			return time.Time{}, time.Time{}, 0, false
+		}
+		return d1, d2, n1 + 2, true
+	}
+	return time.Time{}, time.Time{}, 0, false
+}
+
+// parseDayRangeToken parses "5-7" or "5–7" into day numbers.
+func parseDayRangeToken(s string) (int, int, bool) {
+	idx := strings.IndexAny(s, "-\u2013")
+	if idx <= 0 || idx >= len(s)-1 {
+		return 0, 0, false
+	}
+	a, err1 := strconv.Atoi(s[:idx])
+	b, err2 := strconv.Atoi(s[idx+1:])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return a, b, true
 }
 
 func validDay(year int, m time.Month, d int) bool {

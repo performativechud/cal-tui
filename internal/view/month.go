@@ -77,7 +77,8 @@ func drawMonthCell(c *canvas, o Options, day time.Time, x, y, cw, ch int) {
 	today := sameDay(day, o.Now)
 
 	bg := t.Bg
-	if cursor {
+	sel := o.MonthSel && inDaySpan(day, o.MonthFrom, o.MonthTo)
+	if cursor || sel {
 		bg = t.Surface
 	}
 	c.fill(x, y, cw, ch, bg)
@@ -87,7 +88,7 @@ func drawMonthCell(c *canvas, o Options, day time.Time, x, y, cw, ch int) {
 
 	// Cursor cell: vertical rails mark the selection without eating a row.
 	// Drawn below the day number so the digits stay readable.
-	if cursor && cw >= 3 && ch > 1 {
+	if (cursor || sel) && cw >= 3 && ch > 1 {
 		for yy := y + 1; yy < y+ch; yy++ {
 			c.put(x, yy, "▏", t.Border, bg)
 			c.put(x+cw-1, yy, "▕", t.Border, bg)
@@ -129,4 +130,15 @@ func drawMonthCell(c *canvas, o Options, day time.Time, x, y, cw, ch int) {
 	if shown < len(occs) && line < y+ch {
 		c.put(x+1, line, clipPlain("+"+itoa(len(occs)-shown)+" more", max(cw-4, 1)), t.Dim, bg)
 	}
+}
+
+// inDaySpan reports whether day falls inside the inclusive day range.
+func inDaySpan(day, from, to time.Time) bool {
+	d := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
+	f := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, from.Location())
+	t := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, to.Location())
+	if t.Before(f) {
+		f, t = t, f
+	}
+	return !d.Before(f) && !d.After(t)
 }

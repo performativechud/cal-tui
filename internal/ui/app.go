@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,7 +72,16 @@ type Model struct {
 	dragStart int
 	dragEnd   int
 
+	// month drag selects a span of whole days.
+	monthDragging  bool
+	monthDragMoved bool
+	monthDragStart time.Time
+	monthDragEnd   time.Time
+
 	undoStack []undoEntry
+
+	// notified tracks events already sent a desktop reminder this run.
+	notified map[string]bool
 }
 
 type undoEntry struct {
@@ -107,6 +118,48 @@ func (m Model) Init() tea.Cmd { return tick() }
 
 func tick() tea.Cmd {
 	return tea.Tick(20*time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// maybeNotify returns a notify-send command the first time the next event
+// comes within the configured reminder lead. Notifications are once per
+// occurrence per run.
+func (m *Model) maybeNotify() tea.Cmd {
+	lead := m.db.Settings.ReminderLead()
+	if lead <= 0 {
+		return nil
+	}
+	if _, err := exec.LookPath("notify-send"); err != nil {
+		return nil
+	}
+	if m.notified == nil {
+		m.notified = map[string]bool{}
+	}
+	var next model.Occurrence
+	key := ""
+	for _, oc := range m.db.Occurrences(m.now, m.now.Add(lead)) {
+		if oc.AllDay || !oc.Start.After(m.now) {
+			continue
+		}
+		k := oc.Event.ID + "@" + strconv.FormatInt(oc.Start.Unix(), 10)
+		if m.notified[k] {
+			continue
+		}
+		next, key = oc, k
+		break
+	}
+	if key == "" {
+		return nil
+	}
+	m.notified[key] = true
+
+	body := "Starts in " + untilLabel(next.Start.Sub(m.now)) + " · " + clockLabelLocal(next.Start)
+	if next.Event.Location != "" {
+		body += " · " + next.Event.Location
+	}
+	return func() tea.Msg {
+		_ = exec.Command("notify-send", "-a", "cal-tui", next.Event.Title, body).Run()
+		return nil
+	}
 }
 
 type tickMsg time.Time
@@ -153,14 +206,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.now = time.Time(msg)
-		var cmd tea.Cmd
 		if m.toast != "" && m.now.Sub(m.toastSeen) > 3*time.Second {
 			m.toast = ""
 		}
 		if m.modal == modalSearch {
 			m.search.Now = m.now
 		}
-		return m, tea.Batch(cmd, tick())
+		return m, tea.Batch(m.maybeNotify(), tick())
 
 	case tea.KeyMsg:
 		if m.modal != modalNone {
@@ -270,7 +322,7 @@ func (m Model) enterSelected() Model {
 		opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
 		if oc, ok := opts.AgendaSel(); ok {
 			m.cursor = startOfDay(oc.Start)
-			return m.openDetail(oc.Event)
+			return m.openOccDetail(oc)
 		}
 		return m
 	}
@@ -310,31 +362,31 @@ func (m Model) currentOptions(from time.Time) view.Options {
 	}
 }
 
-// openTarget returns the event under the cursor for month/agenda views.
-func (m Model) openTarget() (model.Event, bool) {
+// openTarget returns the occurrence under the cursor for day-based views.
+func (m Model) openTarget() (model.Occurrence, bool) {
 	day := startOfDay(m.cursor)
 	for _, o := range m.db.Occurrences(day, day.AddDate(0, 0, 1)) {
-		return o.Event, true
+		return o, true
 	}
-	return model.Event{}, false
+	return model.Occurrence{}, false
 }
 
-// openDetail shows the detail modal for an event.
-func (m Model) openDetail(ev model.Event) Model {
-	m.detail = NewDetail(ev)
+// openDetail shows the detail modal for an event instance starting at start.
+func (m Model) openDetail(ev model.Event, start time.Time) Model {
+	m.detail = NewDetail(ev, start)
 	m.modal = modalDetail
 	return m
 }
 
 // openOccDetail opens the detail for one occurrence.
 func (m Model) openOccDetail(oc model.Occurrence) Model {
-	return m.openDetail(oc.Event)
+	return m.openDetail(oc.Event, oc.Start)
 }
 
 // openTargetDetail resolves the cursor's first event and opens its detail.
 func (m Model) openTargetDetail() Model {
-	if ev, ok := m.openTarget(); ok {
-		return m.openDetail(ev)
+	if oc, ok := m.openTarget(); ok {
+		return m.openOccDetail(oc)
 	}
 	m.toast = "No event here"
 	m.toastSeen = time.Now()
@@ -373,6 +425,28 @@ func (m Model) quickAddDay(day time.Time) Model {
 
 func minuteTime(day time.Time, minute int) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), minute/60, minute%60, 0, 0, day.Location())
+}
+
+// quickAddDayRange opens the composer for an all-day event spanning two days.
+func (m Model) quickAddDayRange(from, to time.Time) Model {
+	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
+	m.quickAdd.Input.SetValue(monthRangeInput(from, to) + " all day")
+	m.quickAdd.Input.SetCursor(0)
+	m.quickAdd.reparse()
+	m.modal = modalQuickAdd
+	return m
+}
+
+// monthRangeInput builds the natural-language date range for two days.
+func monthRangeInput(from, to time.Time) string {
+	switch {
+	case from.Year() == to.Year() && from.Month() == to.Month():
+		return from.Format("Jan 2") + " - " + to.Format("2")
+	case from.Year() == to.Year():
+		return from.Format("Jan 2") + " - " + to.Format("Jan 2")
+	default:
+		return from.Format("Jan 2 2006") + " - " + to.Format("Jan 2 2006")
+	}
 }
 
 // quickAddRange opens the composer prefilled with a drag-selected range. The
@@ -436,7 +510,39 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if ev.Action == tea.MouseActionMotion && m.monthDragging {
+		hit := m.hitAt(ev.X, ev.Y)
+		switch hit.Kind {
+		case view.HitMonthDay, view.HitMonthEvent, view.HitMonthMore:
+			d := startOfDay(hit.Day)
+			if !d.Equal(startOfDay(m.monthDragStart)) {
+				m.monthDragMoved = true
+			}
+			m.monthDragEnd = d
+		}
+		return m, nil
+	}
+
 	if ev.Action == tea.MouseActionRelease {
+		if m.monthDragging {
+			m.monthDragging = false
+			if m.monthDragMoved {
+				lo, hi := m.monthDragStart, m.monthDragEnd
+				if hi.Before(lo) {
+					lo, hi = hi, lo
+				}
+				if !lo.Equal(hi) {
+					m.monthDragMoved = false
+					m = m.quickAddDayRange(lo, hi)
+					return m, m.quickAdd.Input.Focus()
+				}
+			}
+			m.monthDragMoved = false
+			if !m.monthDragStart.IsZero() {
+				m.cursor = startOfDay(m.monthDragStart)
+			}
+			return m, nil
+		}
 		if m.dragging && m.dragMoved {
 			lo, hi := m.dragEnd, m.dragStart
 			if lo > hi {
@@ -463,6 +569,9 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	m.lastClickAt = time.Now()
 	m.dragging = false
 	m.dragDay = time.Time{}
+	m.monthDragging = false
+	m.monthDragMoved = false
+	m.monthDragStart = time.Time{}
 
 	switch hit.Kind {
 	case view.HitMiniDay:
@@ -506,16 +615,22 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m.openOccDetail(hit.Occ), nil
 		}
 	case view.HitMonthDay:
-		m.cursor = startOfDay(hit.Day)
 		if double {
+			m.cursor = startOfDay(hit.Day)
 			m = m.quickAddDay(hit.Day)
 			return m, m.quickAdd.Input.Focus()
 		}
+		m.monthDragging = true
+		m.monthDragStart = startOfDay(hit.Day)
+		m.monthDragEnd = m.monthDragStart
 	case view.HitMonthEvent:
-		m.cursor = startOfDay(hit.Day)
 		if double {
+			m.cursor = startOfDay(hit.Day)
 			return m.openOccDetail(hit.Occ), nil
 		}
+		m.monthDragging = true
+		m.monthDragStart = startOfDay(hit.Day)
+		m.monthDragEnd = m.monthDragStart
 	case view.HitMonthMore:
 		m.cursor = startOfDay(hit.Day)
 		m.view = 2
@@ -642,7 +757,7 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if isKey {
 		switch key.String() {
 		case "esc":
-			if m.modal == modalDetail && m.detail.Mode == DetailConfirmDelete {
+			if m.modal == modalDetail && m.detail.Mode != DetailView {
 				m.detail.Mode = DetailView
 				return m, nil
 			}
@@ -664,11 +779,17 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if m.modal == modalCalMgr {
+		if key, ok := msg.(tea.KeyMsg); ok && m.calMgrMutates(key.String()) {
+			m.pushUndo("calendar change")
+		}
 		var cmd tea.Cmd
 		m.calMgr, cmd = m.calMgr.Update(msg)
 		return m, cmd
 	}
 	if m.modal == modalICS {
+		if key, ok := msg.(tea.KeyMsg); ok && key.String() == "enter" && !m.icsModal.export {
+			m.pushUndo("import events")
+		}
 		var cmd tea.Cmd
 		m.icsModal, cmd = m.icsModal.Update(msg)
 		return m, cmd
@@ -678,18 +799,46 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !isKey {
 			return m, nil
 		}
+		ev := m.detail.Event
+		start := m.detail.Start
+		if start.IsZero() {
+			start = ev.Start
+		}
 		switch key.String() {
 		case "e":
-			ev := m.detail.Event
-			m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
-			m.modal = modalQuickAdd
-			return m, m.quickAdd.Input.Focus()
+			if ev.SeriesID == "" && ev.Recurrence != model.Once {
+				m.detail.Mode = DetailEditScope
+				return m, nil
+			}
+			return m.beginEdit(false), nil
 		case "d":
+			if ev.SeriesID == "" && ev.Recurrence != model.Once {
+				m.detail.Mode = DetailDeleteScope
+				return m, nil
+			}
 			m.detail.Mode = DetailConfirmDelete
+			return m, nil
+		case "o":
+			switch m.detail.Mode {
+			case DetailEditScope:
+				return m.beginEdit(true), nil
+			case DetailDeleteScope:
+				return m.deleteScope(ev, start, true), nil
+			}
+			return m, nil
+		case "a":
+			switch m.detail.Mode {
+			case DetailEditScope:
+				return m.beginEdit(false), nil
+			case DetailDeleteScope:
+				return m.deleteScope(ev, start, false), nil
+			}
 			return m, nil
 		case "y":
 			if m.detail.Mode == DetailConfirmDelete {
-				ev := m.detail.Event
+				if ev.SeriesID != "" {
+					return m.deleteScope(ev, start, true), nil
+				}
 				if err := m.deleteEvent(ev.ID); err != nil {
 					m.toast = "Save failed: " + err.Error()
 				} else {
@@ -773,6 +922,74 @@ func (m Model) originalTheme() theme.Theme {
 	return theme.Fallback()
 }
 
+func (m Model) beginEdit(single bool) Model {
+	ev := m.detail.Event
+	orig := ev
+	if single {
+		start := m.detail.Start
+		if start.IsZero() {
+			start = ev.Start
+		}
+		occ := ev
+		occ.Start = start
+		if ev.AllDay {
+			occ.End = start.AddDate(0, 0, 1)
+		} else {
+			occ.End = start.Add(ev.End.Sub(ev.Start))
+		}
+		ev = occ
+	}
+	m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
+	if single {
+		m.quickAdd.OverrideParentID = orig.ID
+		m.quickAdd.OverrideStart = ev.Start
+	}
+	m.modal = modalQuickAdd
+	return m
+}
+
+// deleteScope removes one instance or the whole series.
+func (m Model) deleteScope(ev model.Event, start time.Time, single bool) Model {
+	var err error
+	label := "Deleted this event"
+	if single {
+		if ev.SeriesID != "" {
+			// Deleting an override restores the original instance.
+			if err = m.deleteEvent(ev.ID); err == nil {
+				m.db.RestoreOccurrence(ev.SeriesID, ev.RecurrenceID)
+				err = store.Save(m.db)
+			}
+		} else {
+			m.pushUndo("delete this event")
+			m.db.ExcludeOccurrence(ev.ID, start)
+			err = store.Save(m.db)
+		}
+	} else {
+		m.pushUndo("delete series")
+		m.db.RemoveSeries(ev.ID)
+		err = store.Save(m.db)
+		label = "Deleted series \"" + ev.Title + "\""
+	}
+	if err != nil {
+		m.toast = "Save failed: " + err.Error()
+	} else {
+		m.toast = label
+	}
+	m.toastSeen = time.Now()
+	m.modal = modalNone
+	return m
+}
+
+// calMgrMutates reports whether a key will change the calendar database.
+func (m Model) calMgrMutates(k string) bool {
+	switch m.calMgr.mode {
+	case calMgrList:
+		return k == " " || k == "c" || k == "d" || k == "x"
+	default:
+		return k == "enter"
+	}
+}
+
 func (m Model) saveQuickAdd() Model {
 	r := m.quickAdd.Draft()
 	if !r.Valid && m.quickAdd.EditID == "" {
@@ -833,23 +1050,59 @@ func (m Model) saveQuickAdd() Model {
 		}
 		// No composer field edits the recurrence end; never drop it.
 		ev.RecUntil = orig.RecUntil
-		for i := range m.db.Events {
-			if m.db.Events[i].ID == ev.ID {
-				m.db.Events[i] = ev
-				break
+		ev.TZID = orig.TZID
+		ev.SeriesID = orig.SeriesID
+		ev.RecurrenceID = orig.RecurrenceID
+		ev.ExDates = append([]time.Time(nil), orig.ExDates...)
+
+		if m.quickAdd.OverrideParentID != "" {
+			// Editing one instance creates an override and hides the original.
+			m.pushUndo("edit event")
+			ev.ID = store.ID()
+			ev.SeriesID = m.quickAdd.OverrideParentID
+			ev.RecurrenceID = m.quickAdd.OverrideStart
+			ev.Recurrence = model.Once
+			ev.RecUntil = time.Time{}
+			ev.ExDates = nil
+			m.db.Events = append(m.db.Events, ev)
+			m.db.ExcludeOccurrence(ev.SeriesID, ev.RecurrenceID)
+			if err := store.Save(m.db); err != nil {
+				m.toast = "Save failed: " + err.Error()
+			} else {
+				m.toast = "Updated this event" + conflictSuffix(m.db, ev)
+			}
+		} else {
+			// Keep exception times aligned when the series itself moves.
+			m.pushUndo("edit event")
+			if delta := ev.Start.Sub(orig.Start); delta != 0 {
+				for k := range ev.ExDates {
+					ev.ExDates[k] = ev.ExDates[k].Add(delta)
+				}
+				for i := range m.db.Events {
+					if m.db.Events[i].SeriesID == ev.ID {
+						m.db.Events[i].RecurrenceID = m.db.Events[i].RecurrenceID.Add(delta)
+					}
+				}
+			}
+			for i := range m.db.Events {
+				if m.db.Events[i].ID == ev.ID {
+					m.db.Events[i] = ev
+					break
+				}
+			}
+			if err := store.Save(m.db); err != nil {
+				m.toast = "Save failed: " + err.Error()
+			} else {
+				m.toast = "Updated \"" + ev.Title + "\"" + conflictSuffix(m.db, ev)
 			}
 		}
-		if err := store.Save(m.db); err != nil {
-			m.toast = "Save failed: " + err.Error()
-		} else {
-			m.toast = "Updated \"" + ev.Title + "\""
-		}
 	} else {
+		m.pushUndo("add event")
 		m.db.Events = append(m.db.Events, ev)
 		if err := store.Save(m.db); err != nil {
 			m.toast = "Save failed: " + err.Error()
 		} else {
-			m.toast = "Added \"" + ev.Title + "\""
+			m.toast = "Added \"" + ev.Title + "\"" + conflictSuffix(m.db, ev)
 		}
 	}
 	m.toastSeen = time.Now()
@@ -861,6 +1114,7 @@ func (m Model) saveQuickAdd() Model {
 
 // deleteEvent removes an event by id and persists.
 func (m *Model) deleteEvent(id string) error {
+	m.pushUndo("delete event")
 	kept := m.db.Events[:0]
 	for _, ev := range m.db.Events {
 		if ev.ID != id {
@@ -869,6 +1123,22 @@ func (m *Model) deleteEvent(id string) error {
 	}
 	m.db.Events = kept
 	return store.Save(m.db)
+}
+
+// conflictSuffix names the first timed event that overlaps ev, for the toast.
+func conflictSuffix(db *model.DB, ev model.Event) string {
+	if ev.AllDay {
+		return ""
+	}
+	for _, oc := range db.Occurrences(ev.Start, ev.End) {
+		if oc.Event.ID == ev.ID || oc.AllDay {
+			continue
+		}
+		if oc.Start.Before(ev.End) && oc.End.After(ev.Start) {
+			return " · overlaps \"" + oc.Event.Title + "\""
+		}
+	}
+	return ""
 }
 
 func (m Model) defaultCalendar() string {
@@ -912,6 +1182,14 @@ func (m *Model) syncSettings() {
 				m.db.Settings.DefaultView = 2
 			default:
 				m.db.Settings.DefaultView = 0
+			}
+		case "Reminder":
+			val := m.settings.Values[i]
+			if val == "off" {
+				off := 0
+				m.db.Settings.ReminderMinutes = &off
+			} else if n, err := strconv.Atoi(strings.TrimSuffix(val, " min")); err == nil {
+				m.db.Settings.ReminderMinutes = &n
 			}
 		}
 	}
@@ -957,6 +1235,11 @@ func (m Model) View() string {
 		opts.SelFrom = lo
 		opts.SelTo = hi
 		opts.Selecting = true
+	}
+	if m.monthDragging {
+		opts.MonthSel = true
+		opts.MonthFrom = m.monthDragStart
+		opts.MonthTo = m.monthDragEnd
 	}
 
 	var main string
@@ -1086,7 +1369,7 @@ func (m Model) overlayModal(base string, w, h int) string {
 		}
 		body = m.icsModal.View(m.th, bw-4, bh-2)
 	case modalDetail:
-		title, hints = "Event", "e edit  d delete  esc close"
+		title, hints = "Event", m.detail.Hints()
 		bh = 14
 		if bh > h-1 {
 			bh = h - 1

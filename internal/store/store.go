@@ -238,8 +238,15 @@ func renderICS(db *model.DB) string {
 	for _, ev := range sorted {
 		writeLine(&b, "BEGIN:VEVENT")
 		writeLine(&b, "UID:"+escapeText(ev.ID))
-		writeLine(&b, "DTSTART:"+icsTime(ev.Start))
-		writeLine(&b, "DTEND:"+icsTime(ev.End))
+		if ev.AllDay {
+			writeLine(&b, "DTSTART:"+icsTime(ev.Start))
+			writeLine(&b, "DTEND:"+icsTime(ev.End))
+		} else {
+			// Timed events go out as UTC: every client reads them correctly
+			// without needing a VTIMEZONE block.
+			writeLine(&b, "DTSTART:"+icsUTC(ev.Start))
+			writeLine(&b, "DTEND:"+icsUTC(ev.End))
+		}
 		writeLine(&b, "SUMMARY:"+escapeText(ev.Title))
 		if ev.Location != "" {
 			writeLine(&b, "LOCATION:"+escapeText(ev.Location))
@@ -251,6 +258,23 @@ func renderICS(db *model.DB) string {
 		}
 		if rule := icsRule(ev); rule != "" {
 			writeLine(&b, "RRULE:"+rule)
+		}
+		for _, ex := range ev.ExDates {
+			if ev.AllDay {
+				writeLine(&b, "EXDATE:"+icsTime(ex))
+			} else {
+				writeLine(&b, "EXDATE:"+icsUTC(ex))
+			}
+		}
+		if ev.SeriesID != "" {
+			writeLine(&b, "X-CAL-TUI-SERIES:"+escapeText(ev.SeriesID))
+			if !ev.RecurrenceID.IsZero() {
+				if ev.AllDay {
+					writeLine(&b, "RECURRENCE-ID:"+icsTime(ev.RecurrenceID))
+				} else {
+					writeLine(&b, "RECURRENCE-ID:"+icsUTC(ev.RecurrenceID))
+				}
+			}
 		}
 		writeLine(&b, "END:VEVENT")
 	}
@@ -306,6 +330,12 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 			continue
 		case line == "END:VEVENT":
 			if cur != nil {
+				// External clients share the parent's UID on overrides. Keep
+				// the series link but give the override its own id.
+				if !cur.RecurrenceID.IsZero() && cur.SeriesID == "" {
+					cur.SeriesID = cur.ID
+					cur.ID = ID()
+				}
 				if cur.End.IsZero() || !cur.End.After(cur.Start) {
 					if cur.AllDay {
 						cur.End = cur.Start.AddDate(0, 0, 1)
@@ -319,7 +349,7 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 			inEvent = false
 			continue
 		}
-		key, val, ok := splitProp(line)
+		key, params, val, ok := splitProp(line)
 		if !ok {
 			continue
 		}
@@ -336,12 +366,23 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 					cur.Guests = strings.Split(v, ",")
 				}
 			case "DTSTART":
-				if t, ok := parseICSDate(val); ok {
+				if t, ok := parseICSDate(val, params["TZID"]); ok {
 					cur.Start = t
+					cur.TZID = knownZone(params["TZID"])
 				}
 			case "DTEND":
-				if t, ok := parseICSDate(val); ok {
+				if t, ok := parseICSDate(val, params["TZID"]); ok {
 					cur.End = t
+				}
+			case "EXDATE":
+				for _, part := range strings.Split(val, ",") {
+					if t, ok := parseICSDate(part, params["TZID"]); ok {
+						cur.ExDates = append(cur.ExDates, t)
+					}
+				}
+			case "RECURRENCE-ID":
+				if t, ok := parseICSDate(val, params["TZID"]); ok {
+					cur.RecurrenceID = t
 				}
 			case "RRULE":
 				cur.Recurrence, cur.RecUntil = parseRule(val)
@@ -349,6 +390,8 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 				cur.Calendar = unescapeText(val)
 			case "X-CAL-TUI-ALLDAY":
 				cur.AllDay = val == "1" || strings.EqualFold(val, "true")
+			case "X-CAL-TUI-SERIES":
+				cur.SeriesID = unescapeText(val)
 			}
 			continue
 		}
@@ -366,17 +409,20 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 	return events, cals
 }
 
-func splitProp(line string) (string, string, bool) {
+func splitProp(line string) (string, map[string]string, string, bool) {
 	idx := strings.IndexByte(line, ':')
 	if idx < 0 {
-		return "", "", false
+		return "", nil, "", false
 	}
-	key := line[:idx]
-	// Strip parameters such as ;TZID=... from the key.
-	if semi := strings.IndexByte(key, ';'); semi >= 0 {
-		key = key[:semi]
+	raw := line[:idx]
+	parts := strings.Split(raw, ";")
+	params := map[string]string{}
+	for _, p := range parts[1:] {
+		if k, v, ok := strings.Cut(p, "="); ok {
+			params[strings.ToUpper(k)] = strings.Trim(v, `"`)
+		}
 	}
-	return strings.ToUpper(key), line[idx+1:], true
+	return strings.ToUpper(parts[0]), params, line[idx+1:], true
 }
 
 func parseRule(val string) (model.Recurrence, time.Time) {
@@ -401,7 +447,7 @@ func parseRule(val string) (model.Recurrence, time.Time) {
 				rec = model.Weekdays
 			}
 		case strings.HasPrefix(part, "UNTIL="):
-			if t, ok := parseICSDate(part[6:]); ok {
+			if t, ok := parseICSDate(part[6:], ""); ok {
 				until = t
 			}
 		}
@@ -409,17 +455,49 @@ func parseRule(val string) (model.Recurrence, time.Time) {
 	return rec, until
 }
 
-func parseICSDate(s string) (time.Time, bool) {
+// parseICSDate parses an ICS date/time value. A trailing Z is UTC; a TZID
+// parameter names the wall-clock zone. Both are converted to the local clock.
+func parseICSDate(s, tzid string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
-	// Accept trailing Z by ignoring UTC handling; times are local.
-	s = strings.TrimSuffix(s, "Z")
+	utc := strings.HasSuffix(s, "Z")
+	if utc {
+		s = strings.TrimSuffix(s, "Z")
+	}
+	loc := time.Local
+	if !utc && tzid != "" {
+		if l, err := time.LoadLocation(tzid); err == nil {
+			loc = l
+		}
+	}
 	layouts := []string{"20060102T150405", "20060102T1504", "20060102"}
 	for _, layout := range layouts {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			return t, true
+		if utc {
+			if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+				return t.In(time.Local), true
+			}
+			continue
+		}
+		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
+			return t.In(time.Local), true
 		}
 	}
 	return time.Time{}, false
+}
+
+// knownZone reports tzid when the host knows that zone, else "".
+func knownZone(tzid string) string {
+	if tzid == "" {
+		return ""
+	}
+	if _, err := time.LoadLocation(tzid); err != nil {
+		return ""
+	}
+	return tzid
+}
+
+// icsUTC renders a timed instant in UTC, which needs no VTIMEZONE block.
+func icsUTC(t time.Time) string {
+	return t.UTC().Format("20060102T150405") + "Z"
 }
 
 func icsTime(t time.Time) string {

@@ -30,6 +30,11 @@ type Options struct {
 	SelFrom   int // minutes from midnight
 	SelTo     int
 
+	// MonthSel highlights a whole-day span selected by dragging the month grid.
+	MonthSel  bool
+	MonthFrom time.Time
+	MonthTo   time.Time
+
 	// AgendaRow is the keyboard-selected agenda event row (headers excluded).
 	AgendaRow int
 

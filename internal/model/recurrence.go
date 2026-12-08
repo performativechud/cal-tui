@@ -51,6 +51,11 @@ func ExpandEvent(ev Event, from, to time.Time) []Occurrence {
 		if !ev.RecUntil.IsZero() && truncDay(start).After(truncDay(ev.RecUntil)) {
 			return false
 		}
+		for _, ex := range ev.ExDates {
+			if start.Equal(ex) {
+				return true // excluded instance, keep expanding
+			}
+		}
 		var end time.Time
 		if ev.AllDay {
 			end = start.AddDate(0, 0, 1)
@@ -178,6 +183,52 @@ func RecurrenceLabel(r Recurrence) string {
 	default:
 		return ""
 	}
+}
+
+// ExcludeOccurrence removes one instance start from a recurring parent.
+func (d *DB) ExcludeOccurrence(parentID string, start time.Time) {
+	for i := range d.Events {
+		if d.Events[i].ID != parentID {
+			continue
+		}
+		for _, ex := range d.Events[i].ExDates {
+			if ex.Equal(start) {
+				return
+			}
+		}
+		d.Events[i].ExDates = append(d.Events[i].ExDates, start)
+		return
+	}
+}
+
+// RestoreOccurrence undoes ExcludeOccurrence.
+func (d *DB) RestoreOccurrence(parentID string, start time.Time) {
+	for i := range d.Events {
+		if d.Events[i].ID != parentID {
+			continue
+		}
+		kept := d.Events[i].ExDates[:0]
+		for _, ex := range d.Events[i].ExDates {
+			if !ex.Equal(start) {
+				kept = append(kept, ex)
+			}
+		}
+		d.Events[i].ExDates = kept
+		return
+	}
+}
+
+// RemoveSeries deletes a recurring parent and every override that belongs to
+// it. A plain event is removed by id alone.
+func (d *DB) RemoveSeries(id string) {
+	kept := d.Events[:0]
+	for _, ev := range d.Events {
+		if ev.ID == id || ev.SeriesID == id {
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	d.Events = kept
 }
 
 func truncDay(t time.Time) time.Time {

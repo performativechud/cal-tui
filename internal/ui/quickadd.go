@@ -30,6 +30,11 @@ type QuickAdd struct {
 	// creating one. EditOriginal keeps the pre-edit values for merging.
 	EditID       string
 	EditOriginal model.Event
+
+	// OverrideParentID is set when editing one instance of a recurring
+	// series. OverrideStart is that instance's original start.
+	OverrideParentID string
+	OverrideStart    time.Time
 }
 
 // NewQuickAdd builds a focused composer for now/calendars.
@@ -72,6 +77,9 @@ func eventToInput(ev model.Event) string {
 		title += " @" + strings.ToLower(ev.Calendar)
 	}
 	if ev.AllDay {
+		if last := ev.End.AddDate(0, 0, -1); last.After(ev.Start) {
+			return title + " " + monthRangeInput(ev.Start, last) + " all day"
+		}
 		return title + " " + day + " all day"
 	}
 	return title + " " + day + " " + clockLabelLocal(ev.Start) + "-" + clockLabelLocal(ev.End)

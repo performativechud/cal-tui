@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -17,6 +19,9 @@ type Settings struct {
 	slots map[string]string // calendar name -> slot
 	views []string
 }
+
+// reminderOptions are the cycleable reminder leads.
+var reminderOptions = []string{"off", "5 min", "10 min", "15 min", "30 min"}
 
 // NewSettings builds rows from db calendars plus presentation options.
 func NewSettings(db *model.DB, themeName string) Settings {
@@ -46,8 +51,16 @@ func NewSettings(db *model.DB, themeName string) Settings {
 			defView = "agenda"
 		}
 	}
-	s.Items = append(s.Items, "Start week on", "Default view")
-	s.Values = append(s.Values, weekStart, defView)
+	reminder := "10 min"
+	if db != nil && db.Settings.ReminderMinutes != nil {
+		if *db.Settings.ReminderMinutes == 0 {
+			reminder = "off"
+		} else {
+			reminder = fmt.Sprintf("%d min", *db.Settings.ReminderMinutes)
+		}
+	}
+	s.Items = append(s.Items, "Start week on", "Default view", "Reminder")
+	s.Values = append(s.Values, weekStart, defView, reminder)
 	return s
 }
 
@@ -93,6 +106,13 @@ func (s Settings) Update(msg tea.Msg) (Settings, tea.Cmd) {
 			for i, v := range s.views {
 				if v == s.Values[s.Row] {
 					s.Values[s.Row] = s.views[(i+1)%len(s.views)]
+					break
+				}
+			}
+		case s.Items[s.Row] == "Reminder":
+			for i, v := range reminderOptions {
+				if v == s.Values[s.Row] {
+					s.Values[s.Row] = reminderOptions[(i+1)%len(reminderOptions)]
 					break
 				}
 			}

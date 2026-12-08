@@ -8,9 +8,12 @@ A fast, keyboard-first terminal calendar TUI built with Go, Bubble Tea, and Lipg
 - **First-run setup wizard:** Interactive 5-step interview to pick your calendars, default view, week start, theme (with live preview), and whether to start clean or with sample events
 - **Natural-language quick add:** Type events like `coffee with Alex fri 10am @personal`
 - **In-app calendar manager (`c`):** Add, rename, recolor, and delete calendars without editing files by hand
-- **Undo (`u`):** In-memory undo stack for event and calendar changes
-- **`.ics` Import / Export (`I`):** Import external `.ics` invites into any calendar or export your calendars
-- **Mouse support:** Click, double-click, drag-to-select time ranges, and scroll wheel navigation
+- **Undo (`u`):** In-memory undo for event add/edit/delete, calendar changes, and `.ics` imports
+- **Per-occurrence changes:** Edit or delete one instance of a recurring event without touching the rest ("this event" vs "whole series")
+- **`.ics` Import / Export (`I`):** Import external `.ics` invites into any calendar or export your calendars. `TZID` and UTC times are converted to your local clock; exports use UTC so any client reads them correctly without a `VTIMEZONE` block.
+- **Desktop reminders:** `notify-send` fires before the next timed event. Set the lead in `S` (off/5/10/15/30 min; default 10).
+- **Overlap warning:** Quick add and edits report the first event that clashes
+- **Mouse support:** Click, double-click, drag-to-select time ranges, drag month cells for multi-day all-day events, and scroll wheel navigation
 - **Themes (`T`):** Multiple built-in color themes persisted across sessions
 
 ---
@@ -41,6 +44,8 @@ On first launch (when no calendar file exists yet), `cal-tui` opens a step-by-st
 | `t` | Jump to today |
 | `h j k l` / Arrows | Move cursor (`j`/`k` step rows in Agenda) |
 | `enter` | Open selected event |
+| `e` / `d` | Edit / delete the open event |
+| `o` / `a` | Recurring event: this instance / whole series |
 | `a` | Quick add event (natural language) |
 | `c` | Open Calendar Manager (add, rename, recolor, delete) |
 | `I` | Import / Export `.ics` files |
@@ -61,6 +66,7 @@ On first launch (when no calendar file exists yet), `cal-tui` opens a step-by-st
 | Click | Select a day, toggle a calendar in the sidebar, or jump to an upcoming event |
 | Double-click | Open an event, or create one at that time slot / month cell |
 | Drag in week grid | Select a time range, then type a title |
+| Drag in month grid | Select several days, then type a title for an all-day event |
 | Scroll wheel | Previous / next period (Agenda scrolls 14 days) |
 
 Single click selects; double-click (within 600 ms) opens or creates.
@@ -80,7 +86,7 @@ flight to Lisbon nov 20 all day @personal
 
 Supported tokens:
 - **Calendars:** `@calendar` (e.g. `@work`, `@personal`)
-- **Dates:** weekday names (`mon`, `friday`), `today`, `tomorrow`, `tonight`, `next week`, `nov 20`, `2026-11-20`, `11/20`
+- **Dates:** weekday names (`mon`, `friday`), `today`, `tomorrow`, `tonight`, `next week`, `nov 20`, `2026-11-20`, `11/20`, and ranges (`jun 5 - 7`, `jun 30 - jul 2`) for multi-day all-day events
 - **Times & durations:** `9am`, `14:30`, `noon`, ranges (`2-3pm`), durations (`1h`, `30m`), and `all day`
 - **Recurrence:** `daily`, `weekly`, `weekdays`, `monthly`
 

@@ -16,18 +16,34 @@ type DetailMode int
 const (
 	DetailView DetailMode = iota
 	DetailConfirmDelete
+	DetailEditScope
+	DetailDeleteScope
 )
 
-// Detail shows one event and offers edit/delete actions. Key handling lives in
-// app.go's updateModal, so there is no Update method here.
+// Detail shows one occurrence and offers edit/delete actions. Key handling
+// lives in app.go's updateModal, so there is no Update method here.
 type Detail struct {
 	Event model.Event
+	Start time.Time // start of the shown occurrence; zero falls back to Event.Start
 	Mode  DetailMode
 }
 
-// NewDetail opens a detail view for ev.
-func NewDetail(ev model.Event) Detail {
-	return Detail{Event: ev}
+// NewDetail opens a detail view for ev at start.
+func NewDetail(ev model.Event, start time.Time) Detail {
+	return Detail{Event: ev, Start: start}
+}
+
+// Hints is the frame footer for the current mode.
+func (d Detail) Hints() string {
+	switch d.Mode {
+	case DetailEditScope:
+		return "o this event  a whole series  esc cancel"
+	case DetailDeleteScope:
+		return "o this event  a whole series  n cancel"
+	case DetailConfirmDelete:
+		return "y delete  n cancel"
+	}
+	return "e edit  d delete  esc close"
 }
 
 // View renders the detail body.
@@ -43,11 +59,33 @@ func (d Detail) View(t theme.Theme, w, h int) string {
 		}
 		return mxBody(lines, w, h)
 	}
+	if d.Mode == DetailEditScope || d.Mode == DetailDeleteScope {
+		verb := "Edit"
+		if d.Mode == DetailDeleteScope {
+			verb = "Delete"
+		}
+		lines := []string{
+			mxRow(t, w, ""),
+			mxRow(t, w, mxSt(t, t.Fg, true).Render("  "+verb+" recurring event")),
+			mxRow(t, w, mxSt(t, t.Dim, false).Render("  "+ev.Title+" · "+model.RecurrenceLabel(ev.Recurrence))),
+			mxRow(t, w, ""),
+			mxRow(t, w, mxSt(t, t.Fg, false).Render("  o  this event only")),
+			mxRow(t, w, mxSt(t, t.Fg, false).Render("  a  the whole series")),
+			mxRow(t, w, ""),
+			mxRow(t, w, mxSt(t, t.Dim, false).Render("  esc cancel")),
+		}
+		return mxBody(lines, w, h)
+	}
 
+	shown := ev
+	if !d.Start.IsZero() {
+		shown.Start = d.Start
+		shown.End = d.Start.Add(ev.End.Sub(ev.Start))
+	}
 	lines := []string{
 		mxRow(t, w, "  "+mxSt(t, t.Fg, true).Render(ev.Title)),
 		mxRow(t, w, ""),
-		mxRow(t, w, detailRow(t, w, "when", whenLabel(ev))),
+		mxRow(t, w, detailRow(t, w, "when", whenLabel(shown))),
 		mxRow(t, w, detailRow(t, w, "calendar", ev.Calendar)),
 	}
 	if ev.Location != "" {
@@ -64,9 +102,12 @@ func (d Detail) View(t theme.Theme, w, h int) string {
 	if l := model.RecurrenceLabel(ev.Recurrence); l != "" {
 		rec = l
 	}
+	if ev.TZID != "" {
+		rec += " · " + ev.TZID
+	}
 	lines = append(lines, mxRow(t, w, detailRow(t, w, "repeat", rec)))
 	lines = append(lines, mxRow(t, w, ""))
-	lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  e edit   d delete   esc close")))
+	lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  "+d.Hints())))
 	return mxBody(lines, w, h)
 }
 
