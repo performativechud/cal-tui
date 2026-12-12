@@ -56,16 +56,16 @@ func TestResolveEventUnique(t *testing.T) {
 func TestReminderSeenRoundTrip(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	key := "ev_1@1700000000"
-	if reminderSeen(key) {
+	if store.ReminderSeen(key) {
 		t.Fatal("fresh state reported as seen")
 	}
-	if err := markReminderSeen(key); err != nil {
+	if err := store.MarkReminderSeen(key); err != nil {
 		t.Fatal(err)
 	}
-	if !reminderSeen(key) {
+	if !store.ReminderSeen(key) {
 		t.Fatal("marked key not reported as seen")
 	}
-	if reminderSeen(key + "x") {
+	if store.ReminderSeen(key + "x") {
 		t.Fatal("different key reported as seen")
 	}
 }

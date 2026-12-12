@@ -48,8 +48,8 @@ func TestParse(t *testing.T) {
 				input:    "standup 9:30am@work",
 				title:    "standup",
 				calendar: "Work",
-				start:    at(2026, time.November, 20, 9, 30),
-				end:      at(2026, time.November, 20, 10, 15),
+				start:    at(2026, time.November, 21, 9, 30),
+				end:      at(2026, time.November, 21, 10, 15),
 				valid:    true,
 			},
 		},
@@ -199,8 +199,8 @@ func TestParse(t *testing.T) {
 			parseCase: parseCase{
 				input: "tea 9am",
 				title: "tea",
-				start: at(2026, time.November, 20, 9, 0),
-				end:   at(2026, time.November, 20, 9, 45),
+				start: at(2026, time.November, 21, 9, 0),
+				end:   at(2026, time.November, 21, 9, 45),
 				valid: true,
 			},
 		},
@@ -209,8 +209,8 @@ func TestParse(t *testing.T) {
 			parseCase: parseCase{
 				input: "tea 9:30am",
 				title: "tea",
-				start: at(2026, time.November, 20, 9, 30),
-				end:   at(2026, time.November, 20, 10, 15),
+				start: at(2026, time.November, 21, 9, 30),
+				end:   at(2026, time.November, 21, 10, 15),
 				valid: true,
 			},
 		},
@@ -249,8 +249,8 @@ func TestParse(t *testing.T) {
 			parseCase: parseCase{
 				input: "deploy midnight",
 				title: "deploy",
-				start: at(2026, time.November, 20, 0, 0),
-				end:   at(2026, time.November, 20, 0, 45),
+				start: at(2026, time.November, 21, 0, 0),
+				end:   at(2026, time.November, 21, 0, 45),
 				valid: true,
 			},
 		},
@@ -259,8 +259,8 @@ func TestParse(t *testing.T) {
 			parseCase: parseCase{
 				input: "sync 9-10am",
 				title: "sync",
-				start: at(2026, time.November, 20, 9, 0),
-				end:   at(2026, time.November, 20, 10, 0),
+				start: at(2026, time.November, 21, 9, 0),
+				end:   at(2026, time.November, 21, 10, 0),
 				valid: true,
 			},
 		},
@@ -269,8 +269,8 @@ func TestParse(t *testing.T) {
 			parseCase: parseCase{
 				input: "sync 9am-10:30am",
 				title: "sync",
-				start: at(2026, time.November, 20, 9, 0),
-				end:   at(2026, time.November, 20, 10, 30),
+				start: at(2026, time.November, 21, 9, 0),
+				end:   at(2026, time.November, 21, 10, 30),
 				valid: true,
 			},
 		},
@@ -446,10 +446,10 @@ func TestPreview(t *testing.T) {
 		input string
 		want  string
 	}{
-		{"time and calendar", "tea 9am @work", `"tea" · Fri Nov 20 · 9am · Work`},
+		{"time and calendar", "tea 9am @work", `"tea" · Sat Nov 21 · 9am · Work`},
 		{"all day", "offsite all day", `"offsite" · Fri Nov 20 · all day`},
 		{"minutes", "call 2:30pm", `"call" · Fri Nov 20 · 2:30pm`},
-		{"midnight", "deploy midnight", `"deploy" · Fri Nov 20 · 12am`},
+		{"midnight", "deploy midnight", `"deploy" · Sat Nov 21 · 12am`},
 		{"tomorrow", "lunch tomorrow noon", `"lunch" · Sat Nov 21 · 12pm`},
 	}
 	for _, tc := range cases {
@@ -463,7 +463,7 @@ func TestPreview(t *testing.T) {
 
 func TestParseDurationDefaultsAppliedToExplicitStart(t *testing.T) {
 	got := Parse("focus 9am 90m", refNow, refCalendars)
-	if want := at(2026, time.November, 20, 10, 30); !got.End.Equal(want) {
+	if want := at(2026, time.November, 21, 10, 30); !got.End.Equal(want) {
 		t.Errorf("End = %s, want %s", got.End, want)
 	}
 	if want := 90 * time.Minute; got.End.Sub(got.Start) != want {

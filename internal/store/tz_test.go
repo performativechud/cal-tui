@@ -93,6 +93,15 @@ func TestSameUIDOverrideGetsOwnId(t *testing.T) {
 	}
 }
 
+func containsTime(list []time.Time, want time.Time) bool {
+	for _, t := range list {
+		if t.Equal(want) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestExceptionAndOverrideRoundTrip(t *testing.T) {
 	base := time.Date(2026, 3, 2, 9, 0, 0, 0, time.Local)
 	parent := model.Event{ID: "ev_p", Title: "Standup", Calendar: "Work",
@@ -118,7 +127,10 @@ func TestExceptionAndOverrideRoundTrip(t *testing.T) {
 			gotChild = ev
 		}
 	}
-	if len(gotParent.ExDates) != 1 || !gotParent.ExDates[0].Equal(parent.ExDates[0]) {
+	// The explicit EXDATE and the override's original slot are both excluded.
+	if len(gotParent.ExDates) != 2 ||
+		!containsTime(gotParent.ExDates, parent.ExDates[0]) ||
+		!containsTime(gotParent.ExDates, base.AddDate(0, 0, 14)) {
 		t.Errorf("ExDates round trip = %v", gotParent.ExDates)
 	}
 	if gotChild.SeriesID != "ev_p" || !gotChild.RecurrenceID.Equal(base.AddDate(0, 0, 14)) {

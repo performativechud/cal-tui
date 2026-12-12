@@ -42,57 +42,70 @@ func ExpandEvent(ev Event, from, to time.Time) []Occurrence {
 	if dur <= 0 {
 		dur = 45 * time.Minute
 	}
+	allDayDays := 1
 	if ev.AllDay {
-		dur = 24 * time.Hour
+		allDayDays = AllDaySpanDays(ev)
 	}
+	interval := ev.RecurInterval
+	if interval < 1 {
+		interval = 1
+	}
+	limit := ev.RecurCount
+	generated := 0
 
 	var out []Occurrence
 	emit := func(start time.Time) bool {
 		if !ev.RecUntil.IsZero() && truncDay(start).After(truncDay(ev.RecUntil)) {
 			return false
 		}
+		generated++
+		if limit > 0 && generated > limit {
+			return false
+		}
 		for _, ex := range ev.ExDates {
 			if start.Equal(ex) {
-				return true // excluded instance, keep expanding
+				return limit <= 0 || generated < limit // excluded instance still counts
 			}
 		}
 		var end time.Time
 		if ev.AllDay {
-			end = start.AddDate(0, 0, 1)
+			end = start.AddDate(0, 0, allDayDays)
 		} else {
 			end = start.Add(dur)
 		}
 		if start.Before(to) && end.After(from) {
 			out = append(out, Occurrence{Event: ev, Start: start, End: end, AllDay: ev.AllDay})
 		}
-		return true
+		return limit <= 0 || generated < limit
 	}
 
 	loc := ev.Start.Location()
-	base := time.Date(ev.Start.Year(), ev.Start.Month(), ev.Start.Day(), 0, 0, 0, 0, loc)
+	base := truncDay(ev.Start)
 	fromDay := truncDay(from)
-	dayDiff := int(fromDay.Sub(base).Hours() / 24)
+	dayDiff := daysBetween(base, fromDay)
 
 	switch ev.Recurrence {
 	case Daily:
 		cur := ev.Start
-		if dayDiff > 2 {
-			cur = cur.AddDate(0, 0, dayDiff-2)
+		if limit == 0 && dayDiff > 2 {
+			steps := (dayDiff - 2) / interval
+			cur = cur.AddDate(0, 0, steps*interval)
 		}
 		for i := 0; i < 100000 && cur.Before(to); i++ {
 			if !emit(cur) {
 				return out
 			}
-			cur = cur.AddDate(0, 0, 1)
+			cur = cur.AddDate(0, 0, interval)
 		}
 	case Weekdays:
 		cur := ev.Start
-		if dayDiff > 2 {
+		if limit == 0 && dayDiff > 2 {
 			cur = cur.AddDate(0, 0, dayDiff-2)
 		}
 		for i := 0; i < 100000 && cur.Before(to); i++ {
 			if wd := cur.Weekday(); wd != time.Saturday && wd != time.Sunday {
-				if !emit(cur) {
+				week := daysBetween(base, truncDay(cur)) / 7
+				if week%interval == 0 && !emit(cur) {
 					return out
 				}
 			}
@@ -100,45 +113,54 @@ func ExpandEvent(ev Event, from, to time.Time) []Occurrence {
 		}
 	case Weekly:
 		cur := ev.Start
-		if weekDiff := dayDiff / 7; weekDiff > 1 {
-			cur = cur.AddDate(0, 0, (weekDiff-1)*7)
+		if limit == 0 {
+			if weekDiff := dayDiff / 7; weekDiff > 1 {
+				steps := (weekDiff - 1) / interval
+				cur = cur.AddDate(0, 0, steps*interval*7)
+			}
 		}
 		for i := 0; i < 100000 && cur.Before(to); i++ {
 			if !emit(cur) {
 				return out
 			}
-			cur = cur.AddDate(0, 0, 7)
+			cur = cur.AddDate(0, 0, 7*interval)
 		}
 	case Monthly:
 		if !emit(ev.Start) {
 			return out
 		}
-		day := ev.Start.Day()
 		hour, min, sec := ev.Start.Clock()
-		y, m := ev.Start.Year(), ev.Start.Month()
-		if step := (from.Year()-y)*12 + int(from.Month()-m); step > 1 {
-			total := (y*12 + int(m-1)) + step - 1
-			y, m = total/12, time.Month(total%12+1)
+		y, m := ev.Start.Year(), int(ev.Start.Month())
+		if limit == 0 {
+			step := (from.Year()-y)*12 + int(from.Month()) - m
+			if step > 1 {
+				offset := ((step - 1) / interval) * interval
+				total := (y * 12) + m - 1 + offset
+				y, m = total/12, total%12+1
+			}
 		}
 		for i := 0; i < 100000; i++ {
-			cur := time.Date(y, m, day, hour, min, sec, 0, loc)
-			if cur.Month() != m {
+			day := monthDay(y, m, ev)
+			if day == 0 {
 				// Month has no such day: skip it.
-				m++
-				if m > 12 {
-					m, y = 1, y+1
+				m += interval
+				for m > 12 {
+					m -= 12
+					y++
 				}
 				continue
 			}
+			cur := time.Date(y, time.Month(m), day, hour, min, sec, 0, loc)
 			if !cur.Before(to) {
 				break
 			}
 			if cur.After(ev.Start) && !emit(cur) {
 				break
 			}
-			m++
-			if m > 12 {
-				m, y = 1, y+1
+			m += interval
+			for m > 12 {
+				m -= 12
+				y++
 			}
 		}
 	case Yearly:
@@ -146,12 +168,18 @@ func ExpandEvent(ev Event, from, to time.Time) []Occurrence {
 			return out
 		}
 		hour, min, sec := ev.Start.Clock()
-		for y := ev.Start.Year(); ; y++ {
-			if y > to.Year()+1 || y-ev.Start.Year() > 100000 {
-				break
+		startY := ev.Start.Year()
+		y := startY
+		if limit == 0 {
+			first := from.Year()
+			if first > startY+1 {
+				y = startY + ((first - 1 - startY) / interval * interval)
 			}
+		}
+		for i := 0; i < 100000; i++ {
 			cur := time.Date(y, ev.Start.Month(), ev.Start.Day(), hour, min, sec, 0, loc)
 			if cur.Month() != ev.Start.Month() {
+				y += interval
 				continue
 			}
 			if !cur.Before(to) {
@@ -160,11 +188,55 @@ func ExpandEvent(ev Event, from, to time.Time) []Occurrence {
 			if cur.After(ev.Start) && !emit(cur) {
 				break
 			}
+			y += interval
 		}
 	default: // Once
 		emit(ev.Start)
 	}
 	return out
+}
+
+// AllDaySpanDays is the exclusive day span of an all-day event, at least one.
+func AllDaySpanDays(ev Event) int {
+	if !ev.End.After(ev.Start) {
+		return 1
+	}
+	n := daysBetween(truncDay(ev.Start), truncDay(ev.End))
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+// monthDay resolves a monthly occurrence day, including negative BYMONTHDAY.
+func monthDay(year, month int, ev Event) int {
+	last := time.Date(year, time.Month(month)+1, 0, 0, 0, 0, 0, time.Local).Day()
+	if ev.RecurMonthDay == 0 {
+		if ev.Start.Day() > last {
+			return 0
+		}
+		return ev.Start.Day()
+	}
+	if ev.RecurMonthDay > 0 {
+		if ev.RecurMonthDay > last {
+			return 0
+		}
+		return ev.RecurMonthDay
+	}
+	day := last + 1 + ev.RecurMonthDay
+	if day < 1 {
+		return 0
+	}
+	return day
+}
+
+// daysBetween counts calendar days from a to b, ignoring DST shifts.
+func daysBetween(a, b time.Time) int {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	start := time.Date(ay, am, ad, 0, 0, 0, 0, time.UTC)
+	end := time.Date(by, bm, bd, 0, 0, 0, 0, time.UTC)
+	return int(end.Sub(start).Hours() / 24)
 }
 
 // RecurrenceLabel returns a human label for a repeat rule.

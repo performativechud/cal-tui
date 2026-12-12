@@ -268,7 +268,7 @@ func TestUndoRestoresAddedEvent(t *testing.T) {
 func TestUndoRestoresCalendarDelete(t *testing.T) {
 	m := newTestModel(t)
 	cals := len(m.db.Calendars)
-	m = press(m, "c", "d", "esc", "u")
+	m = press(m, "c", "d", "y", "esc", "u")
 	if len(m.db.Calendars) != cals {
 		t.Errorf("calendars after undo = %d, want %d", len(m.db.Calendars), cals)
 	}

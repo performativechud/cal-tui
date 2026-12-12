@@ -13,15 +13,21 @@ import (
 	"cal-tui/internal/theme"
 )
 
+// SearchHit is one event and the occurrence to show and jump to.
+type SearchHit struct {
+	Event model.Event
+	Start time.Time
+}
+
 // Search filters events by title, calendar and location.
 type Search struct {
 	Input   textinput.Model
-	Results []model.Event
+	Results []SearchHit
 	Sel     int
 	Query   string
 	Now     time.Time
 
-	all  []model.Event
+	all  []SearchHit
 	cals map[string]string // calendar name -> slot
 }
 
@@ -44,9 +50,16 @@ func NewSearch(db *model.DB, now time.Time) Search {
 			visible[name] = true
 		}
 		for _, ev := range db.Events {
-			if visible[ev.Calendar] {
-				s.all = append(s.all, ev)
+			if !visible[ev.Calendar] {
+				continue
 			}
+			start := ev.Start
+			if ev.Recurrence != model.Once {
+				if occs := model.ExpandEvent(ev, now, now.AddDate(5, 0, 0)); len(occs) > 0 {
+					start = occs[0].Start
+				}
+			}
+			s.all = append(s.all, SearchHit{Event: ev, Start: start})
 		}
 		sort.SliceStable(s.all, func(i, j int) bool { return s.all[i].Start.Before(s.all[j].Start) })
 	}
@@ -58,8 +71,9 @@ func NewSearch(db *model.DB, now time.Time) Search {
 func (s *Search) refilter() {
 	s.Query = strings.TrimSpace(s.Input.Value())
 	q := strings.ToLower(s.Query)
-	var out []model.Event
-	for _, ev := range s.all {
+	var out []SearchHit
+	for _, hit := range s.all {
+		ev := hit.Event
 		if q != "" {
 			if !strings.Contains(strings.ToLower(ev.Title), q) &&
 				!strings.Contains(strings.ToLower(ev.Calendar), q) &&
@@ -67,7 +81,7 @@ func (s *Search) refilter() {
 				continue
 			}
 		}
-		out = append(out, ev)
+		out = append(out, hit)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
 	s.Results = out
@@ -106,10 +120,10 @@ func (s Search) Update(msg tea.Msg) (Search, tea.Cmd) {
 	return s, cmd
 }
 
-// Selected returns the highlighted event.
-func (s Search) Selected() (model.Event, bool) {
+// Selected returns the highlighted event and its occurrence start.
+func (s Search) Selected() (SearchHit, bool) {
 	if s.Sel < 0 || s.Sel >= len(s.Results) {
-		return model.Event{}, false
+		return SearchHit{}, false
 	}
 	return s.Results[s.Sel], true
 }
@@ -140,13 +154,14 @@ func (s Search) View(t theme.Theme, w, h int) string {
 		top = s.Sel - listH + 1
 	}
 	for i := top; i < len(s.Results) && i < top+listH; i++ {
-		ev := s.Results[i]
+		hit := s.Results[i]
+		ev := hit.Event
 		dot := mxSt(t, t.Dim, false).Render("  ")
 		if slot, ok := s.cals[ev.Calendar]; ok {
 			dot = lipgloss.NewStyle().Background(lipgloss.Color(t.Bg)).
 				Foreground(lipgloss.Color(t.Color(slot))).Render("● ")
 		}
-		rest := ev.Title + "  ·  " + evWhen(ev)
+		rest := ev.Title + "  ·  " + evWhen(hit)
 		if i == s.Sel {
 			lines = append(lines, mxRow(t, w,
 				lipgloss.NewStyle().Background(lipgloss.Color(t.Accent)).
@@ -159,10 +174,10 @@ func (s Search) View(t theme.Theme, w, h int) string {
 	return mxBody(lines, w, h)
 }
 
-// evWhen formats an event's start for the result list.
-func evWhen(ev model.Event) string {
-	if ev.AllDay {
-		return ev.Start.Format("Mon Jan 2") + ", all day"
+// evWhen formats a search hit's occurrence start.
+func evWhen(hit SearchHit) string {
+	if hit.Event.AllDay {
+		return hit.Start.Format("Mon Jan 2") + ", all day"
 	}
-	return ev.Start.Format("Mon Jan 2, 3:04pm")
+	return hit.Start.Format("Mon Jan 2, 3:04pm")
 }

@@ -311,6 +311,14 @@ func Parse(input string, now time.Time, calendars []string) Result {
 		startSet = true
 	}
 
+	// A bare time already past today means tomorrow.
+	if !daySet && start.Before(now) {
+		start = start.AddDate(0, 0, 1)
+		if endSet {
+			end = end.AddDate(0, 0, 1)
+		}
+	}
+
 	if weekdaySet && start.Before(now) && sameDay(start, now) {
 		start = start.AddDate(0, 0, 7)
 	}
@@ -407,7 +415,6 @@ func weekdayFrom(now time.Time, wd time.Weekday, strict bool) time.Time {
 // parseDate handles ISO dates, slash dates, and month/day or day+month pairs.
 func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 	w := strings.ToLower(words[i])
-	year := now.Year()
 
 	if parts := strings.Split(w, "-"); len(parts) == 3 {
 		if y, err1 := strconv.Atoi(parts[0]); err1 == nil && len(parts[0]) == 4 {
@@ -420,21 +427,27 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 	}
 	if parts := strings.Split(w, "/"); len(parts) == 2 {
 		if m, err1 := strconv.Atoi(parts[0]); err1 == nil {
-			if d, err2 := strconv.Atoi(parts[1]); err2 == nil && validDay(year, time.Month(m), d) {
-				return time.Date(year, time.Month(m), d, 0, 0, 0, 0, time.Local), 1, true
+			if d, err2 := strconv.Atoi(parts[1]); err2 == nil {
+				y := futureYear(time.Month(m), d, now)
+				if validDay(y, time.Month(m), d) {
+					return time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.Local), 1, true
+				}
 			}
 		}
 	}
 
 	// month name then day, or day then month name. An optional trailing year
-	// is consumed and used.
+	// is consumed and used; without one, a past date rolls to next year.
 	if m, ok := monthNames[w]; ok && i+1 < len(words) {
 		if d, err := strconv.Atoi(words[i+1]); err == nil {
-			n, y := 2, year
+			n, y, explicit := 2, now.Year(), false
 			if i+2 < len(words) {
 				if yy, err := strconv.Atoi(words[i+2]); err == nil && len(words[i+2]) == 4 {
-					y, n = yy, 3
+					y, n, explicit = yy, 3, true
 				}
+			}
+			if !explicit {
+				y = futureYear(m, d, now)
 			}
 			if validDay(y, m, d) {
 				return time.Date(y, m, d, 0, 0, 0, 0, time.Local), n, true
@@ -443,11 +456,14 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 	}
 	if d, err := strconv.Atoi(w); err == nil && i+1 < len(words) {
 		if m, ok := monthNames[strings.ToLower(words[i+1])]; ok {
-			n, y := 2, year
+			n, y, explicit := 2, now.Year(), false
 			if i+2 < len(words) {
 				if yy, err := strconv.Atoi(words[i+2]); err == nil && len(words[i+2]) == 4 {
-					y, n = yy, 3
+					y, n, explicit = yy, 3, true
 				}
+			}
+			if !explicit {
+				y = futureYear(m, d, now)
 			}
 			if validDay(y, m, d) {
 				return time.Date(y, m, d, 0, 0, 0, 0, time.Local), n, true
@@ -457,13 +473,28 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 	return time.Time{}, 0, false
 }
 
+// futureYear picks this year, or the next valid year when the date is past.
+func futureYear(m time.Month, d int, now time.Time) int {
+	today := truncDay(now)
+	y := now.Year()
+	for i := 0; i < 8; i++ {
+		if validDay(y, m, d) {
+			if !time.Date(y, m, d, 0, 0, 0, 0, time.Local).Before(today) {
+				return y
+			}
+		}
+		y++
+	}
+	return y
+}
+
 // parseDateRange parses "Jan 5 - 7", "Jan 30 - Feb 2" or two ISO dates joined
 // by a dash or "to". The end date is inclusive.
 func parseDateRange(words []string, i int, now time.Time) (time.Time, time.Time, int, bool) {
 	// Same-month compact form: "Jan 5-7" or "Jan 5–7".
 	if m, ok := monthNames[strings.ToLower(words[i])]; ok && i+1 < len(words) {
 		if a, b, ok := parseDayRangeToken(words[i+1]); ok {
-			y := now.Year()
+			y := futureYear(m, a, now)
 			if validDay(y, m, a) && validDay(y, m, b) && b >= a {
 				return time.Date(y, m, a, 0, 0, 0, 0, time.Local),
 					time.Date(y, m, b, 0, 0, 0, 0, time.Local), 2, true

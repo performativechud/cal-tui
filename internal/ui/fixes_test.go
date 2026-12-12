@@ -76,6 +76,25 @@ func TestEditKeepsRecurrenceEnd(t *testing.T) {
 	}
 }
 
+// TestEditKeepsAllDaySpan guards a multi-day all-day event from shrinking to
+// one day when the composer only names its start day.
+func TestEditKeepsAllDaySpan(t *testing.T) {
+	m := newTestModel(t)
+	ev := model.Event{
+		ID: "ev_trip", Title: "Trip", Calendar: "Personal", AllDay: true,
+		Start: time.Date(2026, 12, 5, 0, 0, 0, 0, time.Local),
+		End:   time.Date(2026, 12, 8, 0, 0, 0, 0, time.Local),
+	}
+	m.db.Events = append(m.db.Events, ev)
+	m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
+	m.modal = modalQuickAdd
+	m = m.saveQuickAdd()
+	got := findEvent(m, ev.ID)
+	if !got.End.Equal(ev.End) {
+		t.Errorf("End after edit = %s, want %s (input %q)", got.End, ev.End, m.quickAdd.Input.Value())
+	}
+}
+
 func findEvent(m Model, id string) model.Event {
 	for _, ev := range m.db.Events {
 		if ev.ID == id {

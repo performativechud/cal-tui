@@ -99,9 +99,9 @@ Create one in any of these ways:
 - **Double-click the all-day row** in the week view, then type a title
 - **Import:** an `.ics` file with all-day events imports as all-day
 
-All-day events appear in the all-day row of the week view and as bars across the
-days they cover in the month view. Multi-day events stay one event; they are not
-duplicated per day.
+All-day events appear in the all-day row of the week view. In the month view
+each covered day shows a chip for the event. Multi-day events stay one event;
+they are not duplicated per day.
 
 From the shell:
 
@@ -190,6 +190,10 @@ cal-tui delete dentist
 
 `edit` and `delete` need a query that matches exactly one event, or an event id
 printed by `search`. Both act on the whole recurring series.
+
+Commands that write (`add`, `edit`, `delete`, `restore`) need the interactive
+calendar closed. The app holds the data lock while it runs; the command tells
+you so if the lock is busy.
 
 `cal-tui help` lists every command and `cal-tui --version` prints the version.
 

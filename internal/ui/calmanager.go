@@ -18,6 +18,7 @@ const (
 	calMgrList calMgrMode = iota
 	calMgrAdd
 	calMgrRename
+	calMgrConfirmDelete
 )
 
 // CalManager lets the user add, rename, recolor, and delete calendars in-app.
@@ -27,6 +28,9 @@ type CalManager struct {
 	mode calMgrMode
 	in   textinput.Model
 	err  string
+
+	delName  string
+	delCount int
 }
 
 // NewCalManager creates a calendar manager modal.
@@ -54,6 +58,31 @@ func (c CalManager) Update(msg tea.Msg) (CalManager, tea.Cmd) {
 	}
 
 	c.err = ""
+
+	if c.mode == calMgrConfirmDelete {
+		switch k.String() {
+		case "y", "Y":
+			target := c.delName
+			c.db.Calendars = append(c.db.Calendars[:c.cur], c.db.Calendars[c.cur+1:]...)
+			var kept []model.Event
+			for _, e := range c.db.Events {
+				if e.Calendar != target {
+					kept = append(kept, e)
+				}
+			}
+			c.db.Events = kept
+			if c.cur >= len(c.db.Calendars) && c.cur > 0 {
+				c.cur--
+			}
+			c.mode = calMgrList
+			c.delName, c.delCount = "", 0
+			return c, func() tea.Msg { return CalManagerActionMsg{Label: "delete calendar"} }
+		case "n", "esc":
+			c.mode = calMgrList
+			c.delName, c.delCount = "", 0
+		}
+		return c, nil
+	}
 
 	if c.mode == calMgrAdd || c.mode == calMgrRename {
 		switch k.String() {
@@ -149,19 +178,15 @@ func (c CalManager) Update(msg tea.Msg) (CalManager, tea.Cmd) {
 			c.err = "Keep at least one calendar"
 			return c, nil
 		}
-		target := c.db.Calendars[c.cur].Name
-		c.db.Calendars = append(c.db.Calendars[:c.cur], c.db.Calendars[c.cur+1:]...)
-		var kept []model.Event
+		c.delName = c.db.Calendars[c.cur].Name
+		c.delCount = 0
 		for _, e := range c.db.Events {
-			if e.Calendar != target {
-				kept = append(kept, e)
+			if e.Calendar == c.delName {
+				c.delCount++
 			}
 		}
-		c.db.Events = kept
-		if c.cur >= len(c.db.Calendars) {
-			c.cur = len(c.db.Calendars) - 1
-		}
-		return c, func() tea.Msg { return CalManagerActionMsg{Label: "delete calendar"} }
+		c.mode = calMgrConfirmDelete
+		return c, nil
 	}
 	return c, nil
 }
@@ -187,6 +212,15 @@ func (c CalManager) View(th theme.Theme, w, h int) string {
 		b.WriteString(fmt.Sprintf("%s%s %-18s %s\n", cur, dot, cal.Name, cnt))
 	}
 
+	if c.mode == calMgrConfirmDelete {
+		plural := "events"
+		if c.delCount == 1 {
+			plural = "event"
+		}
+		b.WriteString("\n")
+		b.WriteString(errSt.Render(fmt.Sprintf("Delete %q and %d %s?", c.delName, c.delCount, plural)) + "\n")
+	}
+
 	if c.mode == calMgrAdd || c.mode == calMgrRename {
 		b.WriteString("\n")
 		label := "New: "
@@ -201,6 +235,10 @@ func (c CalManager) View(th theme.Theme, w, h int) string {
 	}
 
 	b.WriteString("\n")
-	b.WriteString(mutedSt.Render("a add · r rename · space/c color · d delete · esc close"))
+	if c.mode == calMgrConfirmDelete {
+		b.WriteString(mutedSt.Render("y delete · n cancel"))
+	} else {
+		b.WriteString(mutedSt.Render("a add · r rename · space/c color · d delete · esc close"))
+	}
 	return b.String()
 }

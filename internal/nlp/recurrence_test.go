@@ -17,14 +17,14 @@ func TestParseRecurrence(t *testing.T) {
 		allDay bool
 	}{
 		{"every day", "gym every day 6pm", "gym", model.Daily, at(2026, time.November, 20, 18, 0), false},
-		{"everyday one word", "weights everyday 7am", "weights", model.Daily, at(2026, time.November, 20, 7, 0), false},
+		{"everyday one word", "weights everyday 7am", "weights", model.Daily, at(2026, time.November, 21, 7, 0), false},
 		{"every week", "planning every week 2pm", "planning", model.Weekly, at(2026, time.November, 20, 14, 0), false},
-		{"every weekday", "standup every weekday 9am", "standup", model.Weekdays, at(2026, time.November, 20, 9, 0), false},
+		{"every weekday", "standup every weekday 9am", "standup", model.Weekdays, at(2026, time.November, 23, 9, 0), false},
 		{"every week day", "sync every week day 10am", "sync", model.Weekdays, at(2026, time.November, 20, 10, 0), false},
 		{"weekday aligns off weekend", "standup every weekday tomorrow 9am", "standup", model.Weekdays, at(2026, time.November, 23, 9, 0), false},
 		{"every monday", "sync every monday 11am", "sync", model.Weekly, at(2026, time.November, 23, 11, 0), false},
 		{"every month", "rent every month 5pm", "rent", model.Monthly, at(2026, time.November, 20, 17, 0), false},
-		{"every year", "review every year 9am", "review", model.Yearly, at(2026, time.November, 20, 9, 0), false},
+		{"every year", "review every year 9am", "review", model.Yearly, at(2026, time.November, 21, 9, 0), false},
 		{"all day weekly", "bin day every tuesday all day", "bin day", model.Weekly, at(2026, time.November, 24, 0, 0), true},
 	}
 	for _, tc := range cases {

@@ -192,6 +192,55 @@ func TestExpandEventAllDayWholeDay(t *testing.T) {
 	}
 }
 
+func TestExpandEventAllDayMultiDay(t *testing.T) {
+	ev := Event{
+		Title: "trip", Start: day(2026, time.June, 5), End: day(2026, time.June, 8), AllDay: true,
+	}
+	got := ExpandEvent(ev, day(2026, time.June, 1), day(2026, time.June, 10))
+	if len(got) != 1 {
+		t.Fatalf("occurrences = %d, want 1", len(got))
+	}
+	if want := day(2026, time.June, 8); !got[0].End.Equal(want) {
+		t.Errorf("End = %s, want %s", got[0].End, want)
+	}
+	// A recurring multi-day all-day event keeps the span on every occurrence.
+	ev.Recurrence = Weekly
+	got = ExpandEvent(ev, day(2026, time.June, 1), day(2026, time.June, 20))
+	if len(got) != 3 {
+		t.Fatalf("occurrences = %d, want 3", len(got))
+	}
+	for i, oc := range got {
+		if d := daysBetween(truncDay(oc.Start), truncDay(oc.End)); d != 3 {
+			t.Errorf("occurrence[%d] span = %d, want 3", i, d)
+		}
+	}
+}
+
+func TestExpandEventIntervalAndCount(t *testing.T) {
+	ev := Event{
+		Title: "biweekly", Start: at(2026, time.November, 2, 9, 0), End: at(2026, time.November, 2, 10, 0),
+		Recurrence: Weekly, RecurInterval: 2, RecurCount: 3,
+	}
+	got := ExpandEvent(ev, day(2026, time.November, 1), day(2027, time.January, 1))
+	assertStarts(t, got, []time.Time{
+		at(2026, time.November, 2, 9, 0),
+		at(2026, time.November, 16, 9, 0),
+		at(2026, time.November, 30, 9, 0),
+	})
+}
+
+func TestExpandEventMonthlyLastDay(t *testing.T) {
+	ev := Event{
+		Title: "report", Start: at(2026, time.January, 31, 9, 0), End: at(2026, time.January, 31, 10, 0),
+		Recurrence: Monthly, RecurMonthDay: -1,
+	}
+	got := ExpandEvent(ev, day(2026, time.January, 1), day(2026, time.March, 2))
+	assertStarts(t, got, []time.Time{
+		at(2026, time.January, 31, 9, 0),
+		at(2026, time.February, 28, 9, 0),
+	})
+}
+
 func TestOccurrencesOnlyVisibleCalendars(t *testing.T) {
 	db := &DB{
 		Calendars: []Calendar{

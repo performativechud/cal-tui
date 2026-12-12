@@ -88,6 +88,7 @@ type undoEntry struct {
 	label     string
 	events    []model.Event
 	calendars []model.Calendar
+	settings  model.Settings
 }
 
 // New builds the root model.
@@ -141,7 +142,7 @@ func (m *Model) maybeNotify() tea.Cmd {
 			continue
 		}
 		k := oc.Event.ID + "@" + strconv.FormatInt(oc.Start.Unix(), 10)
-		if m.notified[k] {
+		if m.notified[k] || store.ReminderSeen(k) {
 			continue
 		}
 		next, key = oc, k
@@ -156,8 +157,11 @@ func (m *Model) maybeNotify() tea.Cmd {
 	if next.Event.Location != "" {
 		body += " · " + next.Event.Location
 	}
+	title := next.Event.Title
 	return func() tea.Msg {
-		_ = exec.Command("notify-send", "-a", "cal-tui", next.Event.Title, body).Run()
+		if err := exec.Command("notify-send", "-a", "cal-tui", title, body).Run(); err == nil {
+			_ = store.MarkReminderSeen(key)
+		}
 		return nil
 	}
 }
@@ -175,8 +179,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case CalManagerActionMsg:
-		_ = store.Save(m.db)
-		m.toast = "Updated: " + msg.Label
+		if err := store.Save(m.db); err != nil {
+			m.toast = "Save failed: " + err.Error()
+		} else {
+			m.toast = "Updated: " + msg.Label
+		}
 		m.toastSeen = m.now
 		return m, nil
 
@@ -198,8 +205,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.AddSamples {
 			m.db.Events = seedEventsForCalendars(m.now, msg.Calendars)
 		}
+		if err := store.Save(m.db); err != nil {
+			m.toast = "Save failed: " + err.Error()
+			m.toastSeen = m.now
+			return m, nil
+		}
 		m.modal = modalNone
-		_ = store.Save(m.db)
 		m.toast = "Setup complete — press ? for help"
 		m.toastSeen = m.now
 		return m, nil
@@ -394,10 +405,8 @@ func (m Model) openTargetDetail() Model {
 }
 
 func (m Model) prefillDate(day time.Time) string {
-	if day.Year() != m.now.Year() {
-		return day.Format("Jan 2 2006")
-	}
-	return day.Format("Jan 2")
+	// Always include the year: a day in the past must not roll to next year.
+	return day.Format("Jan 2 2006")
 }
 
 // quickAddAt opens the composer prefilled for a day and time. The cursor sits
@@ -440,15 +449,12 @@ func (m Model) quickAddDayRange(from, to time.Time) Model {
 }
 
 // monthRangeInput builds the natural-language date range for two days.
+// It always includes the year so a past range never rolls forward.
 func monthRangeInput(from, to time.Time) string {
-	switch {
-	case from.Year() == to.Year() && from.Month() == to.Month():
-		return from.Format("Jan 2") + " - " + to.Format("2")
-	case from.Year() == to.Year():
-		return from.Format("Jan 2") + " - " + to.Format("Jan 2")
-	default:
-		return from.Format("Jan 2 2006") + " - " + to.Format("Jan 2 2006")
+	if from.Year() == to.Year() && from.Month() == to.Month() {
+		return from.Format("Jan 2 2006") + " - " + to.Format("2")
 	}
+	return from.Format("Jan 2 2006") + " - " + to.Format("Jan 2 2006")
 }
 
 // quickAddRange opens the composer prefilled with a drag-selected range. The
@@ -871,6 +877,9 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.themePick, cmd = m.themePick.Update(msg)
 		if isKey && key.String() == "enter" {
 			if t, ok := theme.ByName(m.themePick.ThemeName()); ok {
+				if t.Name != m.db.Settings.Theme {
+					m.pushUndo("theme change")
+				}
 				m.th = t
 				m.db.Settings.Theme = t.Name
 				if err := store.Save(m.db); err != nil {
@@ -894,10 +903,10 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case modalSearch:
 		m.search, cmd = m.search.Update(msg)
 		if isKey && key.String() == "enter" {
-			if ev, ok := m.search.Selected(); ok {
-				m.cursor = startOfDay(ev.Start)
+			if hit, ok := m.search.Selected(); ok {
+				m.cursor = startOfDay(hit.Start)
 				m.view = 2
-				m.toast = "Jumped to \"" + ev.Title + "\""
+				m.toast = "Jumped to \"" + hit.Event.Title + "\""
 				m.toastSeen = time.Now()
 			}
 			m.modal = modalNone
@@ -906,6 +915,9 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case modalSettings:
+		if isKey && key.String() == " " {
+			m.pushUndo("settings change")
+		}
 		m.settings, cmd = m.settings.Update(msg)
 		m.syncSettings()
 		return m, cmd
@@ -986,7 +998,9 @@ func (m Model) deleteScope(ev model.Event, start time.Time, single bool) Model {
 func (m Model) calMgrMutates(k string) bool {
 	switch m.calMgr.mode {
 	case calMgrList:
-		return k == " " || k == "c" || k == "d" || k == "x"
+		return k == " " || k == "c"
+	case calMgrConfirmDelete:
+		return k == "y" || k == "Y"
 	default:
 		return k == "enter"
 	}
@@ -1059,9 +1073,18 @@ func (m Model) saveQuickAdd() Model {
 		// No composer field edits the recurrence end; never drop it.
 		ev.RecUntil = orig.RecUntil
 		ev.TZID = orig.TZID
+		ev.Notes = orig.Notes
 		ev.SeriesID = orig.SeriesID
 		ev.RecurrenceID = orig.RecurrenceID
 		ev.ExDates = append([]time.Time(nil), orig.ExDates...)
+
+		// The composer can name one day but not a span. Keep a multi-day
+		// all-day event's span when the edit leaves the date range implicit.
+		if ev.AllDay && orig.AllDay && model.AllDaySpanDays(ev) == 1 {
+			if span := model.AllDaySpanDays(orig); span > 1 {
+				ev.End = ev.Start.AddDate(0, 0, span)
+			}
+		}
 
 		if m.quickAdd.OverrideParentID != "" {
 			// Editing one instance creates an override and hides the original.
@@ -1389,14 +1412,11 @@ func (m Model) overlayModal(base string, w, h int) string {
 }
 
 func (m *Model) pushUndo(label string) {
-	evs := make([]model.Event, len(m.db.Events))
-	copy(evs, m.db.Events)
-	cals := make([]model.Calendar, len(m.db.Calendars))
-	copy(cals, m.db.Calendars)
 	m.undoStack = append(m.undoStack, undoEntry{
 		label:     label,
-		events:    evs,
-		calendars: cals,
+		events:    cloneEvents(m.db.Events),
+		calendars: append([]model.Calendar(nil), m.db.Calendars...),
+		settings:  cloneSettings(m.db.Settings),
 	})
 	if len(m.undoStack) > 20 {
 		m.undoStack = m.undoStack[len(m.undoStack)-20:]
@@ -1411,11 +1431,44 @@ func (m *Model) popUndo() {
 	}
 	top := m.undoStack[len(m.undoStack)-1]
 	m.undoStack = m.undoStack[:len(m.undoStack)-1]
+	prevEvents := m.db.Events
+	prevCalendars := m.db.Calendars
+	prevSettings := m.db.Settings
 	m.db.Events = top.events
 	m.db.Calendars = top.calendars
-	_ = store.Save(m.db)
+	m.db.Settings = top.settings
+	if err := store.Save(m.db); err != nil {
+		m.db.Events = prevEvents
+		m.db.Calendars = prevCalendars
+		m.db.Settings = prevSettings
+		m.toast = "Save failed: " + err.Error()
+		m.toastSeen = m.now
+		return
+	}
+	if th, ok := theme.ByName(m.db.Settings.Theme); ok {
+		m.th = th
+	}
 	m.toast = "Undid: " + top.label
 	m.toastSeen = m.now
+}
+
+// cloneEvents copies slice fields so undo snapshots never share mutation.
+func cloneEvents(evs []model.Event) []model.Event {
+	out := make([]model.Event, len(evs))
+	for i, ev := range evs {
+		out[i] = ev
+		out[i].Guests = append([]string(nil), ev.Guests...)
+		out[i].ExDates = append([]time.Time(nil), ev.ExDates...)
+	}
+	return out
+}
+
+func cloneSettings(s model.Settings) model.Settings {
+	if s.ReminderMinutes != nil {
+		v := *s.ReminderMinutes
+		s.ReminderMinutes = &v
+	}
+	return s
 }
 
 func (m Model) statusLeft() string {

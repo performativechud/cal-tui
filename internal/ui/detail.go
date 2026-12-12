@@ -98,6 +98,9 @@ func (d Detail) View(t theme.Theme, w, h int) string {
 		guests = strings.Join(ev.Guests, ", ")
 	}
 	lines = append(lines, mxRow(t, w, detailRow(t, w, "guests", guests)))
+	if ev.Notes != "" {
+		lines = append(lines, mxRow(t, w, detailRow(t, w, "notes", ev.Notes)))
+	}
 	rec := "once"
 	if l := model.RecurrenceLabel(ev.Recurrence); l != "" {
 		rec = l

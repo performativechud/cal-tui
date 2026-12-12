@@ -92,19 +92,36 @@ func (m ICSModal) Update(msg tea.Msg) (ICSModal, tea.Cmd) {
 		if m.calCur >= 0 && m.calCur < len(m.db.Calendars) {
 			targetCal = m.db.Calendars[m.calCur].Name
 		}
-		evs, err := store.ImportICS(path, targetCal)
+		evs, skipped, err := store.ImportICS(path, targetCal)
 		if err != nil {
 			m.err = err.Error()
 			return m, nil
 		}
 		if len(evs) == 0 {
-			m.err = "No events found in file"
+			if skipped > 0 {
+				m.err = fmt.Sprintf("No supported events found (%d skipped)", skipped)
+			} else {
+				m.err = "No events found in file"
+			}
 			return m, nil
 		}
-		m.db.Events = append(m.db.Events, evs...)
-		_ = store.Save(m.db)
+		next := *m.db
+		next.Events = append([]model.Event(nil), m.db.Events...)
+		added, updated := store.MergeImported(&next, evs)
+		if err := store.Save(&next); err != nil {
+			m.err = err.Error()
+			return m, nil
+		}
+		m.db.Events = next.Events
+		toast := fmt.Sprintf("Imported %d event(s) into %s", added, targetCal)
+		if updated > 0 {
+			toast += fmt.Sprintf(" · %d updated", updated)
+		}
+		if skipped > 0 {
+			toast += fmt.Sprintf(" · %d skipped", skipped)
+		}
 		return m, func() tea.Msg {
-			return ICSDoneMsg{Toast: fmt.Sprintf("Imported %d event(s) into %s", len(evs), targetCal)}
+			return ICSDoneMsg{Toast: toast}
 		}
 	default:
 		var cmd tea.Cmd

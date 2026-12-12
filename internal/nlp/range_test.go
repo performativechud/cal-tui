@@ -11,8 +11,8 @@ func TestParseAllDayDateRange(t *testing.T) {
 	if !r.Valid || !r.AllDay || r.Title != "Offsite" {
 		t.Fatalf("result = %+v", r)
 	}
-	wantStart := time.Date(2026, 1, 5, 0, 0, 0, 0, time.Local)
-	wantEnd := time.Date(2026, 1, 8, 0, 0, 0, 0, time.Local)
+	wantStart := time.Date(2027, 1, 5, 0, 0, 0, 0, time.Local)
+	wantEnd := time.Date(2027, 1, 8, 0, 0, 0, 0, time.Local)
 	if !r.Start.Equal(wantStart) || !r.End.Equal(wantEnd) {
 		t.Errorf("range = %s – %s, want %s – %s", r.Start, r.End, wantStart, wantEnd)
 	}
@@ -21,8 +21,8 @@ func TestParseAllDayDateRange(t *testing.T) {
 func TestParseCompactDateRange(t *testing.T) {
 	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.Local)
 	r := Parse("Offsite Jan 5-7 all day", now, nil)
-	wantStart := time.Date(2026, 1, 5, 0, 0, 0, 0, time.Local)
-	wantEnd := time.Date(2026, 1, 8, 0, 0, 0, 0, time.Local)
+	wantStart := time.Date(2027, 1, 5, 0, 0, 0, 0, time.Local)
+	wantEnd := time.Date(2027, 1, 8, 0, 0, 0, 0, time.Local)
 	if !r.Start.Equal(wantStart) || !r.End.Equal(wantEnd) {
 		t.Errorf("range = %s – %s, want %s – %s", r.Start, r.End, wantStart, wantEnd)
 	}

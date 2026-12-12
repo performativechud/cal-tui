@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,12 +34,13 @@ func Path() string {
 }
 
 // ImportICS reads events from an external .ics file and assigns them to targetCalendar.
-func ImportICS(path, targetCalendar string) ([]model.Event, error) {
+// The second result counts malformed or unsupported events that were skipped.
+func ImportICS(path, targetCalendar string) ([]model.Event, int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	evs, _ := parseICS(string(data))
+	evs, _, skipped := parseICSReport(string(data))
 	for i := range evs {
 		if evs[i].ID == "" {
 			evs[i].ID = ID()
@@ -47,7 +49,41 @@ func ImportICS(path, targetCalendar string) ([]model.Event, error) {
 			evs[i].Calendar = targetCalendar
 		}
 	}
-	return evs, nil
+	return evs, skipped, nil
+}
+
+// MergeImported adds or updates events by UID and by series override identity.
+// It reports how many were added or updated.
+func MergeImported(db *model.DB, evs []model.Event) (added, updated int) {
+	byID := map[string]int{}
+	byOverride := map[string]int{}
+	for i, ev := range db.Events {
+		byID[ev.ID] = i
+		if ev.SeriesID != "" && !ev.RecurrenceID.IsZero() {
+			byOverride[overrideKey(ev.SeriesID, ev.RecurrenceID)] = i
+		}
+	}
+	for _, ev := range evs {
+		if ev.SeriesID != "" && !ev.RecurrenceID.IsZero() {
+			if i, ok := byOverride[overrideKey(ev.SeriesID, ev.RecurrenceID)]; ok {
+				db.Events[i] = ev
+				updated++
+				continue
+			}
+		}
+		if i, ok := byID[ev.ID]; ok {
+			db.Events[i] = ev
+			updated++
+			continue
+		}
+		db.Events = append(db.Events, ev)
+		added++
+	}
+	return added, updated
+}
+
+func overrideKey(seriesID string, start time.Time) string {
+	return seriesID + "@" + strconv.FormatInt(start.UnixNano(), 10)
 }
 
 // ExportICS writes events (optionally filtered to one calendar) to a .ics file.
@@ -236,16 +272,54 @@ func RestoreBackup(name string) error {
 	if err != nil {
 		return err
 	}
+	const preRestorePrefix = "pre-restore-"
 	if cur, err := os.ReadFile(Path()); err == nil {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		name := "pre-restore-" + time.Now().Format("20060102-150405") + ".ics"
+		name := preRestorePrefix + time.Now().Format("20060102-150405") + ".ics"
 		if err := writeAtomic(filepath.Join(dir, name), cur); err != nil {
 			return err
 		}
 	}
-	return writeAtomic(Path(), data)
+	prunePreRestore(dir, backupsKept)
+	if err := writeAtomic(Path(), data); err != nil {
+		return err
+	}
+	// Keep state.json consistent with the restored calendar's visibility.
+	st := state{Visible: map[string]bool{}}
+	if old, err := loadState(); err == nil {
+		st.Settings = old.Settings
+	}
+	_, cals, _ := parseICSReport(string(data))
+	for _, c := range cals {
+		st.Visible[c.Name] = c.Visible
+	}
+	stateData, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(statePath(), stateData)
+}
+
+// prunePreRestore keeps the newest pre-restore snapshots.
+func prunePreRestore(dir string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() && strings.HasPrefix(n, "pre-restore-") && strings.HasSuffix(n, ".ics") {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for len(names) > keep {
+		_ = os.Remove(filepath.Join(dir, names[0]))
+		names = names[1:]
+	}
 }
 
 // ID returns a random event id like "ev_1a2b3c4d".
@@ -370,7 +444,12 @@ func renderICS(db *model.DB) string {
 		writeLine(&b, "X-CAL-TUI-CALENDAR:"+escapeText(ev.Calendar))
 		writeLine(&b, "X-CAL-TUI-ALLDAY:"+boolFlag(ev.AllDay))
 		if len(ev.Guests) > 0 {
-			writeLine(&b, "DESCRIPTION:"+escapeText(strings.Join(ev.Guests, ",")))
+			for _, g := range ev.Guests {
+				writeLine(&b, "ATTENDEE:mailto:"+escapeText(g))
+			}
+		}
+		if ev.Notes != "" {
+			writeLine(&b, "DESCRIPTION:"+escapeText(ev.Notes))
 		}
 		if rule := icsRule(ev); rule != "" {
 			writeLine(&b, "RRULE:"+rule)
@@ -414,13 +493,27 @@ func icsRule(ev model.Event) string {
 	default:
 		return ""
 	}
-	if !ev.RecUntil.IsZero() {
+	if ev.RecurInterval > 1 {
+		freq += ";INTERVAL=" + strconv.Itoa(ev.RecurInterval)
+	}
+	if ev.Recurrence == model.Monthly && ev.RecurMonthDay != 0 {
+		freq += ";BYMONTHDAY=" + strconv.Itoa(ev.RecurMonthDay)
+	}
+	if ev.RecurCount > 0 {
+		freq += ";COUNT=" + strconv.Itoa(ev.RecurCount)
+	} else if !ev.RecUntil.IsZero() {
 		freq += ";UNTIL=" + icsTime(ev.RecUntil)
 	}
 	return freq
 }
 
 func parseICS(text string) ([]model.Event, []model.Calendar) {
+	events, cals, _ := parseICSReport(text)
+	return events, cals
+}
+
+// parseICSReport also counts malformed or unsupported events that were skipped.
+func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 	// Unfold continuation lines (leading space or tab).
 	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(text))
@@ -437,15 +530,24 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 	var cals []model.Calendar
 	var cur *model.Event
 	inEvent := false
+	unsupported := false
+	skipped := 0
 
 	for _, line := range lines {
 		switch {
 		case line == "BEGIN:VEVENT":
 			cur = &model.Event{}
 			inEvent = true
+			unsupported = false
 			continue
 		case line == "END:VEVENT":
 			if cur != nil {
+				if cur.Start.IsZero() || unsupported {
+					skipped++
+					cur = nil
+					inEvent = false
+					continue
+				}
 				// External clients share the parent's UID on overrides. Keep
 				// the series link but give the override its own id.
 				if !cur.RecurrenceID.IsZero() && cur.SeriesID == "" {
@@ -479,16 +581,31 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 				cur.Location = unescapeText(val)
 			case "DESCRIPTION":
 				if v := unescapeText(val); v != "" {
-					cur.Guests = strings.Split(v, ",")
+					if looksLikeGuestList(v) {
+						// Older cal-tui files stored guests in DESCRIPTION.
+						cur.Guests = strings.Split(v, ",")
+					} else {
+						cur.Notes = v
+					}
+				}
+			case "ATTENDEE":
+				if v := attendeeAddress(unescapeText(val)); v != "" {
+					cur.Guests = append(cur.Guests, v)
 				}
 			case "DTSTART":
 				if t, ok := parseICSDate(val, params["TZID"]); ok {
 					cur.Start = t
 					cur.TZID = knownZone(params["TZID"])
+					if isDateValue(val, params) {
+						cur.AllDay = true
+					}
 				}
 			case "DTEND":
 				if t, ok := parseICSDate(val, params["TZID"]); ok {
 					cur.End = t
+					if isDateValue(val, params) {
+						cur.AllDay = true
+					}
 				}
 			case "EXDATE":
 				for _, part := range strings.Split(val, ",") {
@@ -501,7 +618,9 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 					cur.RecurrenceID = t
 				}
 			case "RRULE":
-				cur.Recurrence, cur.RecUntil = parseRule(val)
+				var bad bool
+				cur.Recurrence, cur.RecUntil, cur.RecurInterval, cur.RecurCount, cur.RecurMonthDay, bad = parseRule(val)
+				unsupported = unsupported || bad
 			case "X-CAL-TUI-CALENDAR":
 				cur.Calendar = unescapeText(val)
 			case "X-CAL-TUI-ALLDAY":
@@ -512,7 +631,7 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 			continue
 		}
 		if key == "X-CAL-TUI-CALENDAR" {
-			parts := strings.Split(val, ";")
+			parts := splitHeader(val)
 			if len(parts) >= 3 {
 				cals = append(cals, model.Calendar{
 					Name:    unescapeText(parts[0]),
@@ -522,7 +641,82 @@ func parseICS(text string) ([]model.Event, []model.Calendar) {
 			}
 		}
 	}
-	return events, cals
+
+	// An override replaces its parent's original instance even when the source
+	// calendar omitted the matching EXDATE.
+	for i := range events {
+		if events[i].SeriesID == "" || events[i].RecurrenceID.IsZero() {
+			continue
+		}
+		for j := range events {
+			if events[j].ID == events[i].SeriesID {
+				events[j].ExDates = appendExDate(events[j].ExDates, events[i].RecurrenceID)
+				break
+			}
+		}
+	}
+	return events, cals, skipped
+}
+
+// appendExDate adds start once, keeping the exception list unique.
+func appendExDate(list []time.Time, start time.Time) []time.Time {
+	for _, ex := range list {
+		if ex.Equal(start) {
+			return list
+		}
+	}
+	return append(list, start)
+}
+
+// isDateValue reports an iCalendar DATE value (all-day) instead of DATE-TIME.
+func isDateValue(val string, params map[string]string) bool {
+	return strings.EqualFold(params["VALUE"], "DATE") || len(strings.TrimSpace(val)) == 8
+}
+
+// attendeeAddress strips a mailto: prefix from an ATTENDEE value.
+func attendeeAddress(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 7 && strings.EqualFold(v[:7], "mailto:") {
+		v = v[7:]
+	}
+	return strings.TrimSpace(v)
+}
+
+// looksLikeGuestList keeps old cal-tui guest data readable after guests moved
+// from DESCRIPTION to ATTENDEE.
+func looksLikeGuestList(s string) bool {
+	parts := strings.Split(s, ",")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || !strings.Contains(p, "@") || strings.ContainsAny(p, " \n") {
+			return false
+		}
+	}
+	return true
+}
+
+// splitHeader splits a semicolon-separated header without breaking escaped ';'.
+func splitHeader(s string) []string {
+	var parts []string
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			b.WriteByte(s[i])
+			i++
+			b.WriteByte(s[i])
+			continue
+		}
+		if s[i] == ';' {
+			parts = append(parts, b.String())
+			b.Reset()
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return append(parts, b.String())
 }
 
 func splitProp(line string) (string, map[string]string, string, bool) {
@@ -541,14 +735,23 @@ func splitProp(line string) (string, map[string]string, string, bool) {
 	return strings.ToUpper(parts[0]), params, line[idx+1:], true
 }
 
-func parseRule(val string) (model.Recurrence, time.Time) {
+// parseRule reads the RRULE fields cal-tui can represent. The final bool is
+// true when the rule uses unsupported options, so the event can be skipped
+// instead of silently changing its meaning.
+func parseRule(val string) (model.Recurrence, time.Time, int, int, int, bool) {
 	var rec model.Recurrence
 	var until time.Time
+	var interval, count, monthDay int
+	unsupported := false
 	for _, part := range strings.Split(val, ";") {
 		part = strings.TrimSpace(part)
-		switch {
-		case strings.HasPrefix(part, "FREQ="):
-			switch strings.ToUpper(part[5:]) {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(key) {
+		case "FREQ":
+			switch strings.ToUpper(value) {
 			case "DAILY":
 				rec = model.Daily
 			case "WEEKLY":
@@ -557,18 +760,68 @@ func parseRule(val string) (model.Recurrence, time.Time) {
 				rec = model.Monthly
 			case "YEARLY":
 				rec = model.Yearly
+			default:
+				unsupported = true
 			}
-		case strings.HasPrefix(part, "BYDAY="):
-			if strings.ToUpper(part[6:]) == "MO,TU,WE,TH,FR" {
+		case "BYDAY":
+			up := strings.ToUpper(value)
+			if up == "MO,TU,WE,TH,FR" {
 				rec = model.Weekdays
+			} else if isSingleWeekday(up) {
+				if rec == model.Once {
+					rec = model.Weekly
+				} else if rec != model.Weekly {
+					unsupported = true
+				}
+			} else {
+				unsupported = true
 			}
-		case strings.HasPrefix(part, "UNTIL="):
-			if t, ok := parseICSDate(part[6:], ""); ok {
+		case "INTERVAL":
+			if n, err := strconv.Atoi(value); err == nil && n > 0 {
+				interval = n
+			} else {
+				unsupported = true
+			}
+		case "COUNT":
+			if n, err := strconv.Atoi(value); err == nil && n > 0 {
+				count = n
+			} else {
+				unsupported = true
+			}
+		case "BYMONTHDAY":
+			if n, err := strconv.Atoi(value); err == nil && n != 0 {
+				monthDay = n
+			} else {
+				unsupported = true
+			}
+		case "UNTIL":
+			if t, ok := parseICSDate(value, ""); ok {
 				until = t
+			} else {
+				unsupported = true
 			}
+		case "WKST":
+			// Our simple rules are anchored to the event start; WKST is moot.
+		case "BYSETPOS", "BYMONTH", "BYYEARDAY", "BYWEEKNO",
+			"BYHOUR", "BYMINUTE", "BYSECOND":
+			unsupported = true
 		}
 	}
-	return rec, until
+	if monthDay != 0 && rec != model.Monthly && rec != model.Once {
+		unsupported = true
+	}
+	if count > 0 {
+		until = time.Time{}
+	}
+	return rec, until, interval, count, monthDay, unsupported
+}
+
+func isSingleWeekday(s string) bool {
+	switch s {
+	case "MO", "TU", "WE", "TH", "FR", "SA", "SU":
+		return true
+	}
+	return false
 }
 
 // parseICSDate parses an ICS date/time value. A trailing Z is UTC; a TZID

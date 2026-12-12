@@ -160,12 +160,21 @@ func cliFail(err error) int {
 	return 1
 }
 
+// lockStore takes the write lock and explains how to release it.
+func lockStore() (func(), error) {
+	unlock, err := store.Lock()
+	if errors.Is(err, store.ErrLocked) {
+		return nil, fmt.Errorf("%w — close the interactive calendar first", err)
+	}
+	return unlock, err
+}
+
 // cliAdd parses natural language and saves an event to the shared store.
 func cliAdd(input string) error {
 	if strings.TrimSpace(input) == "" {
 		return fmt.Errorf("give an event, e.g. \"dentist fri 3pm @personal\"")
 	}
-	unlock, err := store.Lock()
+	unlock, err := lockStore()
 	if err != nil {
 		return err
 	}
@@ -272,6 +281,14 @@ func findEvents(db *model.DB, query string) []model.Event {
 	}
 	for _, ev := range db.Events {
 		if strings.EqualFold(ev.ID, q) {
+			// ID lookups on an override act on the whole series.
+			if ev.SeriesID != "" {
+				for _, parent := range db.Events {
+					if parent.ID == ev.SeriesID {
+						return []model.Event{parent}
+					}
+				}
+			}
 			return []model.Event{ev}
 		}
 	}
@@ -335,7 +352,7 @@ func cliSearch(query string) error {
 		return nil
 	}
 	for _, oc := range hits {
-		fmt.Printf("%-10s  %-17s%s\n", oc.Start.Format("Mon Jan 2"), cliSlotLabel(oc)+" ", cliEventLine(oc))
+		fmt.Printf("%-10s  %-17s%s  [%s]\n", oc.Start.Format("Mon Jan 2"), cliSlotLabel(oc)+" ", cliEventLine(oc), oc.Event.ID)
 	}
 	return nil
 }
@@ -370,7 +387,7 @@ func cliCalendars() error {
 }
 
 func cliEdit(query, text string) error {
-	unlock, err := store.Lock()
+	unlock, err := lockStore()
 	if err != nil {
 		return err
 	}
@@ -387,6 +404,7 @@ func cliEdit(query, text string) error {
 	if !r.Valid {
 		return fmt.Errorf("could not parse an event title from %q", text)
 	}
+	orig := ev
 	ev.Title = r.Title
 	ev.Start = r.Start
 	ev.End = r.End
@@ -396,6 +414,17 @@ func cliEdit(query, text string) error {
 	}
 	if r.Calendar != "" {
 		ev.Calendar = r.Calendar
+	}
+	// Keep exception times aligned when the series itself moves.
+	if delta := ev.Start.Sub(orig.Start); delta != 0 {
+		for k := range ev.ExDates {
+			ev.ExDates[k] = ev.ExDates[k].Add(delta)
+		}
+		for i := range db.Events {
+			if db.Events[i].SeriesID == ev.ID {
+				db.Events[i].RecurrenceID = db.Events[i].RecurrenceID.Add(delta)
+			}
+		}
 	}
 	for i := range db.Events {
 		if db.Events[i].ID == ev.ID {
@@ -411,7 +440,7 @@ func cliEdit(query, text string) error {
 }
 
 func cliDelete(query string) error {
-	unlock, err := store.Lock()
+	unlock, err := lockStore()
 	if err != nil {
 		return err
 	}
@@ -453,7 +482,7 @@ func cliBackups() error {
 }
 
 func cliRestore(name string) error {
-	unlock, err := store.Lock()
+	unlock, err := lockStore()
 	if err != nil {
 		return err
 	}
@@ -504,7 +533,7 @@ func cliRemind(args []string) error {
 	if _, err := exec.LookPath("notify-send"); err != nil {
 		return fmt.Errorf("notify-send not found (Linux only); no reminder sent")
 	}
-	unlock, err := store.Lock()
+	unlock, err := lockStore()
 	if err != nil {
 		// The TUI already fires reminders while it is open; stay quiet.
 		if errors.Is(err, store.ErrLocked) {
@@ -535,7 +564,7 @@ func cliRemind(args []string) error {
 	}
 	// A timer runs every few minutes; notify each occurrence only once.
 	key := next.Event.ID + "@" + strconv.FormatInt(next.Start.Unix(), 10)
-	if reminderSeen(key) {
+	if store.ReminderSeen(key) {
 		return nil
 	}
 	body := "Starts in " + untilLabel(next.Start) + " · " + next.Start.Format("3:04pm")
@@ -545,25 +574,7 @@ func cliRemind(args []string) error {
 	if err := exec.Command("notify-send", "-a", "cal-tui", next.Event.Title, body).Run(); err != nil {
 		return err
 	}
-	return markReminderSeen(key)
-}
-
-// reminderSeenPath records the last notified event so a 5-minute timer does not
-// repeat itself. It lives beside the calendar file.
-func reminderSeenPath() string {
-	return filepath.Join(filepath.Dir(store.Path()), "reminded")
-}
-
-func reminderSeen(key string) bool {
-	data, err := os.ReadFile(reminderSeenPath())
-	return err == nil && strings.TrimSpace(string(data)) == key
-}
-
-func markReminderSeen(key string) error {
-	if err := os.MkdirAll(filepath.Dir(reminderSeenPath()), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(reminderSeenPath(), []byte(key+"\n"), 0o644)
+	return store.MarkReminderSeen(key)
 }
 
 const reminderServiceName = "cal-tui-remind"

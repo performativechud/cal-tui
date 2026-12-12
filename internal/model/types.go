@@ -32,8 +32,17 @@ type Event struct {
 	AllDay     bool
 	Location   string
 	Guests     []string
+	Notes      string
 	Recurrence Recurrence
 	RecUntil   time.Time // zero = forever
+	// RecurInterval is the RRULE INTERVAL: every N days/weeks/months/years.
+	// Zero means one.
+	RecurInterval int
+	// RecurCount limits a series to N occurrences. Zero means forever.
+	RecurCount int
+	// RecurMonthDay is an RRULE BYMONTHDAY value. Zero uses the start day.
+	// Negative values count from the end of the month (-1 = last day).
+	RecurMonthDay int
 
 	// TZID is the IANA zone an imported event came from. Start and End hold
 	// the same instant in time.Local; the zone is kept for export.
