@@ -179,6 +179,9 @@ func Seed(now time.Time) *model.DB {
 	return db
 }
 
+// DefaultCalendars returns the built-in set created on a fresh install.
+func DefaultCalendars() []model.Calendar { return defaultCalendars() }
+
 func defaultCalendars() []model.Calendar {
 	return []model.Calendar{
 		{Name: "Personal", Slot: "peach", Visible: true},

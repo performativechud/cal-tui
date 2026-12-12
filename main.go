@@ -11,6 +11,12 @@ import (
 )
 
 func main() {
+	// Any command-line argument switches cal-tui from the interactive
+	// calendar into quick, one-shot shell commands (add, today, next, ...).
+	if len(os.Args) > 1 {
+		os.Exit(runCLI(os.Args[1:]))
+	}
+
 	unlock, err := store.Lock()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cal-tui: %v\n", err)

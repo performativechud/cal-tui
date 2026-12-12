@@ -18,20 +18,76 @@ A fast, keyboard-first terminal calendar TUI built with Go, Bubble Tea, and Lipg
 
 ---
 
-## Quick Start
+## Install
+
+Install `cal-tui` onto your `PATH` so you can run it from anywhere:
 
 ```bash
-go run .
+git clone https://github.com/performativechud/cal-tui.git
+cd cal-tui
+make install
 ```
 
-Or build a binary:
+`make install` builds the binary and copies it to `~/.local/bin` (already on the
+`PATH` of most Linux systems). Then just type:
+
+```bash
+cal-tui
+```
+
+If `cal-tui: command not found`, add `~/.local/bin` to your `PATH`:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc   # or ~/.zshrc
+```
+
+To remove it later: `make uninstall`.
+
+### Build without installing
 
 ```bash
 go build -o cal-tui .
 ./cal-tui
 ```
 
-On first launch (when no calendar file exists yet), `cal-tui` opens a step-by-step setup wizard so you only create the calendars and settings you actually want.
+On first launch (when no calendar file exists yet), `cal-tui` opens a
+step-by-step setup wizard so you only create the calendars and settings you
+actually want.
+
+---
+
+## Command line (no TUI needed)
+
+`cal-tui` doubles as a set of quick shell commands that read and write the same
+data file as the app, so you can add an event without opening the calendar:
+
+```bash
+cal-tui add "coffee with alex tomorrow 10am @work"
+cal-tui add "flight to lisbon nov 20 all day @personal"
+cal-tui today        # today's events
+cal-tui tomorrow     # tomorrow's events
+cal-tui next         # next 5 upcoming events
+cal-tui --version
+cal-tui help
+```
+
+Handy aliases:
+
+```bash
+alias cale='cal-tui add'
+alias caln='cal-tui next'
+```
+
+### Background reminders
+
+The TUI shows desktop reminders while it is open. To get reminders even when
+the app is closed, run `cal-tui remind` on a timer — it fires a `notify-send`
+for any event starting inside your reminder lead and exits. Example cron entry
+(every 5 minutes):
+
+```cron
+*/5 * * * * /home/YOU/.local/bin/cal-tui remind
+```
 
 ---
 
