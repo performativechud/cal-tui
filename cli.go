@@ -200,8 +200,11 @@ func cliAdd(input string) error {
 	if err := store.Save(db); err != nil {
 		return err
 	}
-	fmt.Printf("Added %q · %s · %s · %s\n", ev.Title, cal,
-		ev.Start.Format("Mon Jan 2, 3:04pm"), untilLabel(ev.Start))
+	when := ev.Start.Format("Mon Jan 2, 3:04pm")
+	if ev.AllDay {
+		when = ev.Start.Format("Mon Jan 2") + " · all day"
+	}
+	fmt.Printf("Added %q · %s · %s\n", ev.Title, cal, when)
 	return nil
 }
 
@@ -250,7 +253,11 @@ func cliNext() error {
 		n = len(occs)
 	}
 	for _, oc := range occs[:n] {
-		fmt.Printf("%-10s  %-7s  %s\n", oc.Start.Format("Mon Jan 2"), oc.Start.Format("3:04pm"), cliEventLine(oc))
+		when := oc.Start.Format("3:04pm")
+		if oc.AllDay {
+			when = "all day"
+		}
+		fmt.Printf("%-10s  %-7s  %s\n", oc.Start.Format("Mon Jan 2"), when, cliEventLine(oc))
 	}
 	return nil
 }

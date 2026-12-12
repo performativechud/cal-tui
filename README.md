@@ -1,30 +1,20 @@
 # cal-tui
 
-A fast, keyboard-first terminal calendar TUI built with Go, Bubble Tea, and Lipgloss.
+A calendar that lives in your terminal. Fast to open, keyboard-first, and it
+keeps your events in a plain `.ics` file you own.
 
 ![cal-tui demo: week, month, agenda views, natural-language quick add, help](docs/demo.gif)
 
-## Features
-
-- **Three views:** Week (7-day time grid), Month (overview), and Agenda (upcoming event list)
-- **First-run setup wizard:** Interactive 5-step interview to pick your calendars, default view, week start, theme (with live preview), and whether to start clean or with sample events
-- **Natural-language quick add:** Type events like `coffee with Alex fri 10am @personal`, and repeats like `standup every weekday 9am`. Press `r` in expanded quick add to cycle the repeat.
-- **In-app calendar manager (`c`):** Add, rename, recolor, and delete calendars without editing files by hand
-- **Undo (`u`):** In-memory undo for event add/edit/delete, calendar changes, and `.ics` imports
-- **Per-occurrence changes:** Edit or delete one instance of a recurring event without touching the rest ("this event" vs "whole series")
-- **`.ics` Import / Export (`I`):** Import external `.ics` invites into any calendar or export your calendars. `TZID` and UTC times are converted to your local clock; exports use UTC so any client reads them correctly without a `VTIMEZONE` block.
-- **Desktop reminders:** `notify-send` fires before the next timed event. Set the lead in `S` (off/5/10/15/30 min; default 10). `cal-tui remind --install` adds a systemd user timer so reminders work while the app is closed.
-- **Backups:** one daily snapshot of the calendar file is kept (newest 7), with `cal-tui backups` / `cal-tui restore` to undo a bad change.
-- **Shell commands:** `cal-tui add`, `edit`, `delete`, `today`, `tomorrow`, `next`, `search`, `calendars`, `remind` — same data file as the TUI.
-- **Overlap warning:** Quick add and edits report the first event that clashes
-- **Mouse support:** Click, double-click, drag-to-select time ranges, drag month cells for multi-day all-day events, and scroll wheel navigation
-- **Themes (`T`):** Multiple built-in color themes persisted across sessions
+Works great as a lightweight replacement for Google Calendar or Notion Calendar
+on Linux: week/month/agenda views, natural-language event entry, recurring
+events, all-day events, reminders, `.ics` import/export, and shell commands for
+when you do not want to open the app.
 
 ---
 
 ## Install
 
-Install `cal-tui` onto your `PATH` so you can run it from anywhere:
+You need Go (the project builds with Go 1.27) and `make`.
 
 ```bash
 git clone https://github.com/performativechud/cal-tui.git
@@ -32,169 +22,263 @@ cd cal-tui
 make install
 ```
 
-`make install` builds the binary and copies it to `~/.local/bin` (already on the
-`PATH` of most Linux systems). Then just type:
+This builds `cal-tui` and copies it to `~/.local/bin`, which is on the `PATH` of
+most Linux systems. Then start it:
 
 ```bash
 cal-tui
 ```
 
-If `cal-tui: command not found`, add `~/.local/bin` to your `PATH`:
+If your shell says `command not found`, add the folder to your `PATH`:
 
 ```bash
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc   # or ~/.zshrc
 ```
 
-To remove it later: `make uninstall`.
+Remove it later with `make uninstall`.
 
-### Build without installing
+<details>
+<summary>Build without installing</summary>
 
 ```bash
 go build -o cal-tui .
 ./cal-tui
 ```
+</details>
 
-On first launch (when no calendar file exists yet), `cal-tui` opens a
-step-by-step setup wizard so you only create the calendars and settings you
-actually want.
+### First run
+
+The first time you start `cal-tui` it asks a few questions:
+
+1. Which calendars you want (Personal, Work, Family, …)
+2. Default view, week start, and color theme
+3. Whether to start empty or with sample events
+
+Everything can be changed later from inside the app.
 
 ---
 
-## Command line (no TUI needed)
+## Add your first event
 
-`cal-tui` doubles as a set of quick shell commands that read and write the same
-data file as the app, so you can add an event without opening the calendar:
+Press `a` and type what you mean:
+
+```text
+lunch with Sam tomorrow 12:30pm @personal
+design review fri 2-3pm @work
+flight to Lisbon nov 20 all day @travel
+standup every weekday 9am @work
+conference jun 5 - 7 all day
+```
+
+A live preview shows the title, date, time, and calendar before you press
+`Enter`. Press `Tab` to open the extra fields (location, guests, repeat) and
+`r` to cycle the repeat.
+
+Supported words:
+
+| What | Examples |
+|---|---|
+| Dates | `today`, `tomorrow`, `tonight`, `mon`, `friday`, `next week`, `nov 20`, `2026-11-20`, `11/20` |
+| Date ranges | `jun 5 - 7`, `jun 30 - jul 2` (multi-day all-day events) |
+| Times | `9am`, `9:30am`, `14:30`, `noon`, `midnight`, `2-3pm` |
+| Durations | `30m`, `1h`, `1.5h` |
+| All day | `all day` |
+| Repeats | `every day`, `every weekday`, `every week`, `every month`, `every year`, `every monday` |
+| Calendar | `@work`, `@personal` (case-insensitive) |
+
+---
+
+## All-day events
+
+Yes — all-day events are fully supported.
+
+Create one in any of these ways:
+
+- **Type it:** `holiday all day`, `trip jun 5 - 7 all day`
+- **Drag in the month view:** drag across several day cells, then type a title
+- **Double-click the all-day row** in the week view, then type a title
+- **Import:** an `.ics` file with all-day events imports as all-day
+
+All-day events appear in the all-day row of the week view and as bars across the
+days they cover in the month view. Multi-day events stay one event; they are not
+duplicated per day.
+
+From the shell:
+
+```bash
+cal-tui add "public holiday all day @personal"
+cal-tui add "conference jan 5 - 7 all day @work"
+```
+
+---
+
+## Recurring events
+
+Make an event repeat by saying so:
+
+```text
+gym every day 6pm
+standup every weekday 9am
+rent every month 5pm
+sync every monday 11am
+review every year 9am
+```
+
+Or press `Tab` while adding, then press `r` to cycle:
+
+```text
+once → every day → every week → every weekday → every month → every year → once
+```
+
+Recurring events show a `↻` marker. Open one and:
+
+- Press `e` to edit, then choose **this event** (one instance) or **whole series**
+- Press `d` to delete, with the same choice
+- Edited single instances become exceptions; the rest of the series is untouched
+
+---
+
+## Views and keys
+
+| Key | Action |
+|---|---|
+| `1` `2` `3` | Week / Month / Agenda view |
+| `[` `]` | Previous / next period |
+| `t` | Jump to today |
+| `h j k l` or arrows | Move around |
+| `Enter` | Open the selected event |
+| `a` | Add an event |
+| `e` / `d` | Edit / delete the open event |
+| `o` / `a` | In a recurring event: this instance / whole series |
+| `c` | Calendar manager |
+| `I` | Import / export `.ics` |
+| `/` | Search |
+| `T` | Change theme |
+| `S` | Settings (calendars, week start, default view, reminder lead) |
+| `u` | Undo the last change |
+| `?` | Help |
+| `Esc` | Close a dialog |
+| `q` | Quit |
+
+### Mouse
+
+- Click a day, a calendar in the sidebar, or an upcoming event
+- Double-click an event to open it, or an empty slot to add one there
+- Drag in the week grid to select a time range
+- Drag in the month grid to select days for an all-day event
+- Scroll to move between periods
+
+---
+
+## Shell commands
+
+`cal-tui` also works as a normal command, reading and writing the same data as
+the app:
 
 ```bash
 cal-tui add "coffee with alex tomorrow 10am @work"
-cal-tui add "flashcards every weekday 9am"
-cal-tui add "flight to lisbon nov 20 all day @personal"
-cal-tui today        # today's events
-cal-tui tomorrow     # tomorrow's events
-cal-tui next         # next 5 upcoming events
-cal-tui search alex  # upcoming events by title, calendar, or location
-cal-tui calendars    # calendars with event counts
+cal-tui add "standup every weekday 9am"
+cal-tui add "holiday all day"
+cal-tui today
+cal-tui tomorrow
+cal-tui next
+cal-tui search alex
+cal-tui calendars
 cal-tui edit "coffee" "coffee with alex thu 11am @work"
 cal-tui delete dentist
-cal-tui --version
-cal-tui help
 ```
 
-`edit` and `delete` need a query matching exactly one event title (or an event
-id printed by `search`). Both act on the whole recurring series.
+`edit` and `delete` need a query that matches exactly one event, or an event id
+printed by `search`. Both act on the whole recurring series.
 
-Handy aliases:
+`cal-tui help` lists every command and `cal-tui --version` prints the version.
+
+<details>
+<summary>Handy aliases</summary>
 
 ```bash
 alias cale='cal-tui add'
 alias caln='cal-tui next'
 ```
+</details>
 
-### Background reminders
+---
 
-The TUI shows desktop reminders while it is open. To get reminders even when
-the app is closed, install the user timer once:
+## Reminders
+
+While the app is open, `cal-tui` sends a desktop notification before timed
+events (Linux `notify-send`). Set the lead time in `S`: off, 5, 10, 15, or 30
+minutes.
+
+To get reminders while the app is closed, install the timer once:
 
 ```bash
 cal-tui remind --install
 ```
 
-That enables a systemd user timer running `cal-tui remind` every 5 minutes;
-each event is announced once. If systemd is unavailable, the command prints an
-equivalent cron line. Remove it with `cal-tui remind --uninstall`.
+This adds a systemd user timer that runs `cal-tui remind` every 5 minutes. Each
+event is announced once. Without systemd, the command prints an equivalent cron
+line. Remove it with `cal-tui remind --uninstall`.
 
-### Backups
+---
 
-Every day you change the calendar, `cal-tui` keeps a snapshot in
-`~/.local/share/cal-tui/backups/` (the newest 7 are kept). List and restore
-them with:
+## Backups
+
+`cal-tui` keeps one snapshot per day you change something (the newest 7) in
+`~/.local/share/cal-tui/backups/`.
 
 ```bash
-cal-tui backups
-cal-tui restore            # latest snapshot
+cal-tui backups                  # list snapshots
+cal-tui restore                  # restore the latest
 cal-tui restore calendar-2026-12-01.ics
 ```
 
-Restoring saves the current file first as `pre-restore-<timestamp>.ics`, so a
-restore can itself be undone.
+Restoring saves the current calendar first as `pre-restore-<timestamp>.ics`, so
+the restore itself can be undone.
 
 ---
 
-## Keyboard Shortcuts
+## Import and export
 
-| Key | Action |
-|---|---|
-| `1` `2` `3` | Switch to Week / Month / Agenda view |
-| `[` `]` | Previous / next period |
-| `t` | Jump to today |
-| `h j k l` / Arrows | Move cursor (`j`/`k` step rows in Agenda) |
-| `enter` | Open selected event |
-| `e` / `d` | Edit / delete the open event |
-| `o` / `a` | Recurring event: this instance / whole series |
-| `a` | Quick add event (natural language) |
-| `c` | Open Calendar Manager (add, rename, recolor, delete) |
-| `I` | Import / Export `.ics` files |
-| `u` | Undo last event or calendar change |
-| `/` | Search events |
-| `T` | Theme picker |
-| `S` | Settings (calendar visibility, week start, default view) |
-| `?` | Help |
-| `esc` | Close modal |
-| `q` | Quit |
+Press `I` to open the import/export dialog.
+
+- `Tab` switches between import and export
+- `↑` / `↓` picks the target calendar or export filter
+- Type a path (supports `~/...`) and press `Enter`
+
+Imported `.ics` files work with Google Calendar, Apple Calendar, Fastmail, and
+anything else that speaks iCalendar. Time zones are converted to your local
+clock; exports use UTC so other apps read them correctly.
 
 ---
 
-## Mouse Controls
-
-| Action | Effect |
-|---|---|
-| Click | Select a day, toggle a calendar in the sidebar, or jump to an upcoming event |
-| Double-click | Open an event, or create one at that time slot / month cell |
-| Drag in week grid | Select a time range, then type a title |
-| Drag in month grid | Select several days, then type a title for an all-day event |
-| Scroll wheel | Previous / next period (Agenda scrolls 14 days) |
-
-Single click selects; double-click (within 600 ms) opens or creates.
-
----
-
-## Quick Add Grammar
-
-Press `a` and type naturally:
+## Where your data lives
 
 ```text
-coffee with Alex fri 10am
-design review tomorrow 2-3pm @work
-standup weekdays 9:30am 15m
-flight to Lisbon nov 20 all day @personal
+~/.local/share/cal-tui/calendar.ics   events and calendars (plain iCalendar)
+~/.local/share/cal-tui/state.json     theme, visible calendars, week start, default view
+~/.local/share/cal-tui/backups/       daily snapshots
 ```
 
-Supported tokens:
-- **Calendars:** `@calendar` (e.g. `@work`, `@personal`)
-- **Dates:** weekday names (`mon`, `friday`), `today`, `tomorrow`, `tonight`, `next week`, `nov 20`, `2026-11-20`, `11/20`, and ranges (`jun 5 - 7`, `jun 30 - jul 2`) for multi-day all-day events
-- **Times & durations:** `9am`, `14:30`, `noon`, ranges (`2-3pm`), durations (`1h`, `30m`), and `all day`
-- **Recurrence:** `daily`, `weekly`, `weekdays`, `monthly`
+If `XDG_DATA_HOME` is set, the files live under that directory instead. Nothing
+is sent anywhere; there is no account and no network access.
+
+You can edit `calendar.ics` by hand or copy it between machines. Do it while
+`cal-tui` is closed so the app does not overwrite your changes.
 
 ---
 
-## Calendar Manager (`c`)
+## Development
 
-Manage your calendars directly inside the app:
-- `a` — Add a new calendar
-- `r` — Rename the selected calendar (updates existing events automatically)
-- `Space` / `c` — Cycle the calendar's color
-- `d` — Delete the selected calendar
+```bash
+make test     # go test ./...
+make build    # build ./cal-tui
+make run      # go run .
+```
 
-## Import / Export `.ics` (`I`)
+The code is Go with Bubble Tea and Lipgloss. `SPEC.md` describes the internal
+layout. Contributions and issue reports are welcome.
 
-- Press `I` to open the Import/Export modal
-- `Tab` switches between **Import** and **Export**
-- `↑` / `↓` selects the target calendar (for import) or filter (for export)
-- Enter a file path (supports `~/...`) and press `Enter`
+## License
 
----
-
-## Data Storage
-
-- `~/.local/share/cal-tui/calendar.ics` — Events and calendars (RFC 5545 subset)
-- `~/.local/share/cal-tui/state.json` — Theme, calendar visibility, week start, and default view
+MIT — see [LICENSE](LICENSE).

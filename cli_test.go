@@ -91,6 +91,23 @@ func TestCLIAddRecurrence(t *testing.T) {
 	}
 }
 
+func TestCLIAddAllDay(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if err := cliAdd("holiday all day"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(db.Events) != 1 || !db.Events[0].AllDay {
+		t.Fatalf("events = %+v, want one all-day event", db.Events)
+	}
+	if d := db.Events[0].End.Sub(db.Events[0].Start); d != 24*time.Hour {
+		t.Errorf("all-day span = %s, want 24h", d)
+	}
+}
+
 func TestCLIAddEditDelete(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	if err := cliAdd("dentist tomorrow 3pm @personal"); err != nil {
