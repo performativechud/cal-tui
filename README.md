@@ -2,6 +2,8 @@
 
 A fast, keyboard-first terminal calendar TUI built with Go, Bubble Tea, and Lipgloss.
 
+![cal-tui demo: week, month, agenda views, natural-language quick add, help](docs/demo.gif)
+
 ## Features
 
 - **Three views:** Week (7-day time grid), Month (overview), and Agenda (upcoming event list)
