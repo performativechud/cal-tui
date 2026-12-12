@@ -66,6 +66,24 @@ func TestDragPrefillSavesCorrectDay(t *testing.T) {
 	}
 }
 
+// TestPrefillCursorAtEnd ensures typing after a drag/double-click appends to the
+// prefill tokens instead of inserting before them.
+func TestPrefillCursorAtEnd(t *testing.T) {
+	m := newTestModel(t)
+	day := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	cases := map[string]Model{
+		"range":    m.quickAddRange(day, 12*60, 13*60),
+		"at":       m.quickAddAt(day, 12*60),
+		"day":      m.quickAddDay(day),
+		"dayRange": m.quickAddDayRange(day, day.AddDate(0, 0, 2)),
+	}
+	for name, got := range cases {
+		if c, n := got.quickAdd.Input.Position(), len(got.quickAdd.Input.Value()); c != n {
+			t.Errorf("%s cursor = %d, want end at %d (value %q)", name, c, n, got.quickAdd.Input.Value())
+		}
+	}
+}
+
 func sameDay(a, b time.Time) bool {
 	return a.Year() == b.Year() && a.Month() == b.Month() && a.Day() == b.Day()
 }

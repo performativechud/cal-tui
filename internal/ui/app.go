@@ -400,13 +400,13 @@ func (m Model) prefillDate(day time.Time) string {
 	return day.Format("Jan 2")
 }
 
-// quickAddAt opens the composer prefilled for a day and time. The cursor starts
-// at column 0 so a typed title goes in front of the date tokens.
+// quickAddAt opens the composer prefilled for a day and time. The cursor sits
+// after the prefill so a typed title appends to the existing tokens.
 func (m Model) quickAddAt(day time.Time, minute int) Model {
 	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
 	prefill := m.prefillDate(day) + " " + clockLabelLocal(minuteTime(day, minute)) + "-" + clockLabelLocal(minuteTime(day, minute+60))
 	m.quickAdd.Input.SetValue(prefill)
-	m.quickAdd.Input.SetCursor(0)
+	m.quickAdd.Input.SetCursor(len(prefill))
 	m.quickAdd.reparse()
 	m.modal = modalQuickAdd
 	return m
@@ -416,8 +416,9 @@ func (m Model) quickAddAt(day time.Time, minute int) Model {
 // month grid where a cell carries a day but no time.
 func (m Model) quickAddDay(day time.Time) Model {
 	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
-	m.quickAdd.Input.SetValue(m.prefillDate(day) + " all day")
-	m.quickAdd.Input.SetCursor(0)
+	val := m.prefillDate(day) + " all day"
+	m.quickAdd.Input.SetValue(val)
+	m.quickAdd.Input.SetCursor(len(val))
 	m.quickAdd.reparse()
 	m.modal = modalQuickAdd
 	return m
@@ -430,8 +431,9 @@ func minuteTime(day time.Time, minute int) time.Time {
 // quickAddDayRange opens the composer for an all-day event spanning two days.
 func (m Model) quickAddDayRange(from, to time.Time) Model {
 	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
-	m.quickAdd.Input.SetValue(monthRangeInput(from, to) + " all day")
-	m.quickAdd.Input.SetCursor(0)
+	val := monthRangeInput(from, to) + " all day"
+	m.quickAdd.Input.SetValue(val)
+	m.quickAdd.Input.SetCursor(len(val))
 	m.quickAdd.reparse()
 	m.modal = modalQuickAdd
 	return m
@@ -450,12 +452,12 @@ func monthRangeInput(from, to time.Time) string {
 }
 
 // quickAddRange opens the composer prefilled with a drag-selected range. The
-// cursor starts at column 0 so typing goes in front as the title.
+// cursor sits after the range so a typed title appends to it.
 func (m Model) quickAddRange(day time.Time, fromMin, toMin int) Model {
 	m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
 	prefill := m.prefillDate(day) + " " + clockLabelLocal(minuteTime(day, fromMin)) + "-" + clockLabelLocal(minuteTime(day, toMin))
 	m.quickAdd.Input.SetValue(prefill)
-	m.quickAdd.Input.SetCursor(0)
+	m.quickAdd.Input.SetCursor(len(prefill))
 	m.quickAdd.reparse()
 	m.modal = modalQuickAdd
 	return m
