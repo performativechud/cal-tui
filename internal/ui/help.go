@@ -41,6 +41,7 @@ var helpGroups = []helpGroup{
 	{"Events", []helpRow{
 		{"a", "add event"},
 		{"tab", "expand quick add"},
+		{"r", "cycle repeat (in expanded add)"},
 		{"@name", "pick calendar in input"},
 		{"enter", "open selected event"},
 		{"e / d", "edit / delete (detail open)"},

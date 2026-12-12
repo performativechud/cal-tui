@@ -6,17 +6,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"cal-tui/internal/model"
 )
 
 // Result is a parsed event draft.
 type Result struct {
-	Title    string
-	Calendar string
-	Start    time.Time
-	End      time.Time
-	AllDay   bool
-	Matched  []string
-	Valid    bool
+	Title      string
+	Calendar   string
+	Start      time.Time
+	End        time.Time
+	AllDay     bool
+	Recurrence model.Recurrence
+	Matched    []string
+	Valid      bool
 }
 
 var monthNames = map[string]time.Month{
@@ -63,6 +66,7 @@ func Parse(input string, now time.Time, calendars []string) Result {
 	allDay := false
 	var endDay time.Time
 	rangeSet := false
+	var rec model.Recurrence
 
 	consume := func(i int, n int) {
 		for k := i; k < i+n && k < len(words); k++ {
@@ -102,6 +106,49 @@ func Parse(input string, now time.Time, calendars []string) Result {
 			allDay = true
 			consume(i, 2)
 			continue
+		}
+
+		// Recurrence: every day / every weekday / every week / every monday.
+		if w == "everyday" {
+			rec = model.Daily
+			consume(i, 1)
+			continue
+		}
+		if w == "every" && next != "" {
+			switch next {
+			case "day":
+				rec = model.Daily
+				consume(i, 2)
+				continue
+			case "weekday", "weekdays":
+				rec = model.Weekdays
+				consume(i, 2)
+				continue
+			case "week":
+				if i+2 < len(words) && strings.ToLower(words[i+2]) == "day" {
+					rec = model.Weekdays
+					consume(i, 3)
+				} else {
+					rec = model.Weekly
+					consume(i, 2)
+				}
+				continue
+			case "month":
+				rec = model.Monthly
+				consume(i, 2)
+				continue
+			case "year":
+				rec = model.Yearly
+				consume(i, 2)
+				continue
+			}
+			if wd, ok := weekdayNames[next]; ok {
+				rec = model.Weekly
+				day = weekdayFrom(now, wd, false)
+				daySet, weekdaySet = true, true
+				consume(i, 2)
+				continue
+			}
 		}
 
 		// next week => +7 days from today
@@ -237,6 +284,14 @@ func Parse(input string, now time.Time, calendars []string) Result {
 		day = truncDay(now)
 	}
 
+	res.Recurrence = rec
+	// A weekday series always begins on a weekday.
+	if rec == model.Weekdays {
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, 1)
+		}
+	}
+
 	if allDay || rangeSet {
 		res.AllDay = true
 		res.Start = day
@@ -258,6 +313,11 @@ func Parse(input string, now time.Time, calendars []string) Result {
 
 	if weekdaySet && start.Before(now) && sameDay(start, now) {
 		start = start.AddDate(0, 0, 7)
+	}
+	if rec == model.Weekdays {
+		for start.Weekday() == time.Saturday || start.Weekday() == time.Sunday {
+			start = start.AddDate(0, 0, 1)
+		}
 	}
 
 	switch {
@@ -292,6 +352,10 @@ func Preview(input string, now time.Time, calendars []string) string {
 	if r.Calendar != "" {
 		b.WriteString(" \u00b7 ")
 		b.WriteString(r.Calendar)
+	}
+	if r.Recurrence != model.Once {
+		b.WriteString(" \u00b7 \u21bb ")
+		b.WriteString(model.RecurrenceLabel(r.Recurrence))
 	}
 	return b.String()
 }

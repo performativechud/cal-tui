@@ -70,6 +70,27 @@ func TestReminderSeenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCLIAddRecurrence(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if err := cliAdd("gym every day 6pm"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(db.Events) != 1 || db.Events[0].Recurrence != model.Daily {
+		t.Fatalf("events = %+v, want one daily event", db.Events)
+	}
+	if err := cliEdit("gym", "gym every week 6pm"); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = store.Load()
+	if db.Events[0].Recurrence != model.Weekly {
+		t.Errorf("recurrence after edit = %q, want weekly", db.Events[0].Recurrence)
+	}
+}
+
 func TestCLIAddEditDelete(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	if err := cliAdd("dentist tomorrow 3pm @personal"); err != nil {

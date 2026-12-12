@@ -188,12 +188,13 @@ func cliAdd(input string) error {
 		cal = cliDefaultCalendar(db)
 	}
 	ev := model.Event{
-		ID:       store.ID(),
-		Title:    r.Title,
-		Calendar: cal,
-		Start:    r.Start,
-		End:      r.End,
-		AllDay:   r.AllDay,
+		ID:         store.ID(),
+		Title:      r.Title,
+		Calendar:   cal,
+		Start:      r.Start,
+		End:        r.End,
+		AllDay:     r.AllDay,
+		Recurrence: r.Recurrence,
 	}
 	db.Events = append(db.Events, ev)
 	if err := store.Save(db); err != nil {
@@ -383,6 +384,9 @@ func cliEdit(query, text string) error {
 	ev.Start = r.Start
 	ev.End = r.End
 	ev.AllDay = r.AllDay
+	if r.Recurrence != model.Once {
+		ev.Recurrence = r.Recurrence
+	}
 	if r.Calendar != "" {
 		ev.Calendar = r.Calendar
 	}

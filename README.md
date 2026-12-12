@@ -8,7 +8,7 @@ A fast, keyboard-first terminal calendar TUI built with Go, Bubble Tea, and Lipg
 
 - **Three views:** Week (7-day time grid), Month (overview), and Agenda (upcoming event list)
 - **First-run setup wizard:** Interactive 5-step interview to pick your calendars, default view, week start, theme (with live preview), and whether to start clean or with sample events
-- **Natural-language quick add:** Type events like `coffee with Alex fri 10am @personal`
+- **Natural-language quick add:** Type events like `coffee with Alex fri 10am @personal`, and repeats like `standup every weekday 9am`. Press `r` in expanded quick add to cycle the repeat.
 - **In-app calendar manager (`c`):** Add, rename, recolor, and delete calendars without editing files by hand
 - **Undo (`u`):** In-memory undo for event add/edit/delete, calendar changes, and `.ics` imports
 - **Per-occurrence changes:** Edit or delete one instance of a recurring event without touching the rest ("this event" vs "whole series")
@@ -67,6 +67,7 @@ data file as the app, so you can add an event without opening the calendar:
 
 ```bash
 cal-tui add "coffee with alex tomorrow 10am @work"
+cal-tui add "flashcards every weekday 9am"
 cal-tui add "flight to lisbon nov 20 all day @personal"
 cal-tui today        # today's events
 cal-tui tomorrow     # tomorrow's events

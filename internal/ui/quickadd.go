@@ -25,6 +25,9 @@ type QuickAdd struct {
 	Location   string
 	Guests     string
 	Recurrence model.Recurrence
+	// RecurrenceSet marks a recurrence chosen with the r key, so it wins over
+	// whatever the typed text parses to.
+	RecurrenceSet bool
 
 	// EditID is set when the composer edits an existing event rather than
 	// creating one. EditOriginal keeps the pre-edit values for merging.
@@ -62,6 +65,7 @@ func NewQuickAddForEdit(now time.Time, cals []model.Calendar, ev model.Event) Qu
 	q.Location = ev.Location
 	q.Guests = strings.Join(ev.Guests, ", ")
 	q.Recurrence = ev.Recurrence
+	q.RecurrenceSet = ev.Recurrence != model.Once
 	q.reparse()
 	return q
 }
@@ -96,6 +100,28 @@ func (q QuickAdd) Draft() nlp.Result {
 	return nlp.Parse(q.Input.Value(), q.Now, q.Cals)
 }
 
+// recurrenceCycle is the order the r key steps through.
+var recurrenceCycle = []model.Recurrence{
+	model.Once, model.Daily, model.Weekly, model.Weekdays, model.Monthly, model.Yearly,
+}
+
+func nextRecurrence(r model.Recurrence) model.Recurrence {
+	for i, v := range recurrenceCycle {
+		if v == r {
+			return recurrenceCycle[(i+1)%len(recurrenceCycle)]
+		}
+	}
+	return model.Once
+}
+
+// effectiveRecurrence is the r-key choice when set, else what the text parsed.
+func (q QuickAdd) effectiveRecurrence() model.Recurrence {
+	if q.RecurrenceSet {
+		return q.Recurrence
+	}
+	return q.Parsed.Recurrence
+}
+
 // Update handles keys and text input.
 func (q QuickAdd) Update(msg tea.Msg) (QuickAdd, tea.Cmd) {
 	if k, ok := msg.(tea.KeyMsg); ok {
@@ -103,6 +129,12 @@ func (q QuickAdd) Update(msg tea.Msg) (QuickAdd, tea.Cmd) {
 		case "tab":
 			q.Expanded = !q.Expanded
 			return q, nil
+		case "r":
+			if q.Expanded {
+				q.Recurrence = nextRecurrence(q.effectiveRecurrence())
+				q.RecurrenceSet = true
+				return q, nil
+			}
 		case "esc", "enter":
 			return q, nil // parent decides
 		}
@@ -134,17 +166,18 @@ func (q QuickAdd) View(t theme.Theme, w, h int) string {
 		lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  start typing an event…")))
 	}
 	lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render(
-		"  @name picks the calendar · tab shows the parsed details")))
+		"  @name picks the calendar · tab shows details · r repeat")))
 
 	if q.Expanded {
 		lines = append(lines, mxRow(t, w, mxSt(t, t.Border, false).Render(strings.Repeat("─", w))))
 		lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  location")+mxSt(t, t.Fg, false).Render("  "+mxOr(q.Location, "—"))))
 		lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  guests")+mxSt(t, t.Fg, false).Render("    "+mxOr(q.Guests, "—"))))
-		rec := string(q.Recurrence)
-		if rec == "" {
-			rec = "once"
+		rec := q.effectiveRecurrence()
+		label := "once"
+		if l := model.RecurrenceLabel(rec); l != "" {
+			label = l
 		}
-		lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  repeat")+mxSt(t, t.Fg, false).Render("    "+rec)))
+		lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  repeat")+mxSt(t, t.Fg, false).Render("    "+label)))
 		if q.Parsed.Valid {
 			lines = append(lines, mxRow(t, w, mxSt(t, t.Dim, false).Render("  when")+mxSt(t, t.Fg, false).Render("      "+mxWhen(q.Parsed))))
 		}

@@ -1013,13 +1013,18 @@ func (m Model) saveQuickAdd() Model {
 	if cal == "" {
 		cal = m.defaultCalendar()
 	}
+	rec := r.Recurrence
+	if m.quickAdd.RecurrenceSet {
+		rec = m.quickAdd.Recurrence
+	}
 	ev := model.Event{
-		ID:       store.ID(),
-		Title:    r.Title,
-		Calendar: cal,
-		Start:    r.Start,
-		End:      r.End,
-		AllDay:   r.AllDay,
+		ID:         store.ID(),
+		Title:      r.Title,
+		Calendar:   cal,
+		Start:      r.Start,
+		End:        r.End,
+		AllDay:     r.AllDay,
+		Recurrence: rec,
 	}
 	if m.quickAdd.Expanded {
 		ev.Location = m.quickAdd.Location
@@ -1030,7 +1035,6 @@ func (m Model) saveQuickAdd() Model {
 				}
 			}
 		}
-		ev.Recurrence = m.quickAdd.Recurrence
 	}
 
 	if m.quickAdd.EditID != "" {
@@ -1040,7 +1044,9 @@ func (m Model) saveQuickAdd() Model {
 		if !m.quickAdd.Expanded {
 			ev.Location = orig.Location
 			ev.Guests = orig.Guests
-			ev.Recurrence = orig.Recurrence
+			if !m.quickAdd.RecurrenceSet && r.Recurrence == model.Once {
+				ev.Recurrence = orig.Recurrence
+			}
 		}
 		// The composer round-trips the title through the natural-language
 		// parser, which strips date/time-looking words. If the user left the

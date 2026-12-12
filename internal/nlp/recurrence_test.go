@@ -1,0 +1,58 @@
+package nlp
+
+import (
+	"testing"
+	"time"
+
+	"cal-tui/internal/model"
+)
+
+func TestParseRecurrence(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		title  string
+		rec    model.Recurrence
+		start  time.Time
+		allDay bool
+	}{
+		{"every day", "gym every day 6pm", "gym", model.Daily, at(2026, time.November, 20, 18, 0), false},
+		{"everyday one word", "weights everyday 7am", "weights", model.Daily, at(2026, time.November, 20, 7, 0), false},
+		{"every week", "planning every week 2pm", "planning", model.Weekly, at(2026, time.November, 20, 14, 0), false},
+		{"every weekday", "standup every weekday 9am", "standup", model.Weekdays, at(2026, time.November, 20, 9, 0), false},
+		{"every week day", "sync every week day 10am", "sync", model.Weekdays, at(2026, time.November, 20, 10, 0), false},
+		{"weekday aligns off weekend", "standup every weekday tomorrow 9am", "standup", model.Weekdays, at(2026, time.November, 23, 9, 0), false},
+		{"every monday", "sync every monday 11am", "sync", model.Weekly, at(2026, time.November, 23, 11, 0), false},
+		{"every month", "rent every month 5pm", "rent", model.Monthly, at(2026, time.November, 20, 17, 0), false},
+		{"every year", "review every year 9am", "review", model.Yearly, at(2026, time.November, 20, 9, 0), false},
+		{"all day weekly", "bin day every tuesday all day", "bin day", model.Weekly, at(2026, time.November, 24, 0, 0), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Parse(tc.input, refNow, refCalendars)
+			if !got.Valid {
+				t.Fatalf("invalid: %q", tc.input)
+			}
+			if got.Title != tc.title {
+				t.Errorf("title = %q, want %q", got.Title, tc.title)
+			}
+			if got.Recurrence != tc.rec {
+				t.Errorf("recurrence = %q, want %q", got.Recurrence, tc.rec)
+			}
+			if !got.Start.Equal(tc.start) {
+				t.Errorf("start = %s, want %s", got.Start, tc.start)
+			}
+			if got.AllDay != tc.allDay {
+				t.Errorf("allDay = %v, want %v", got.AllDay, tc.allDay)
+			}
+		})
+	}
+}
+
+func TestPreviewShowsRecurrence(t *testing.T) {
+	got := Preview("gym every day 6pm", refNow, refCalendars)
+	want := `"gym" · Fri Nov 20 · 6pm · ↻ every day`
+	if got != want {
+		t.Errorf("Preview = %q, want %q", got, want)
+	}
+}

@@ -61,6 +61,7 @@ type Result struct {
     Start    time.Time
     End      time.Time
     AllDay   bool
+    Recurrence model.Recurrence // Once when no repeat words
     Matched  []string  // human-facing tokens that were consumed
     Valid    bool      // title non-empty
 }
@@ -78,6 +79,8 @@ Required grammar:
 - Times: `9am`, `9:30am`, `10 pm`, `14:30`, `noon`, `midnight`; ranges `9-10am`, `9am-10:30am`.
 - Duration words: `30m`, `1h`, `1.5h` after a start ⇒ end.
 - `all day` ⇒ AllDay, one-day span.
+- `every day|weekday|week|month|year` and `every <weekday>` ⇒ Recurrence
+  (Daily, Weekdays, Weekly, Monthly, Yearly); weekday series start on a weekday.
 - Default when only a date: 09:00–09:45. Default when nothing: next hour, 45 min.
 - Title = input minus consumed tokens, whitespace-collapsed; capitalize nothing, strip trailing `·`/`-`.
 - `Valid == false` when title is empty.
@@ -207,6 +210,8 @@ type QuickAdd struct {
     Cals    []string
     Now     time.Time
     Expanded bool // tab pressed => show "more details" fields (guests, location, calendar, recurrence)
+    Recurrence model.Recurrence // r key cycles Once/Daily/Weekly/Weekdays/Monthly/Yearly
+    RecurrenceSet bool          // true once r was pressed; wins over parsed text
 }
 func NewQuickAdd(now time.Time, cals []model.Calendar) QuickAdd
 func (q QuickAdd) Update(msg tea.Msg) (QuickAdd, tea.Cmd)
