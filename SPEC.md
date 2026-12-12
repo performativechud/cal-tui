@@ -85,8 +85,10 @@ Required grammar:
 ### `internal/store/store.go`
 ```go
 func Path() string                      // $XDG_DATA_HOME or ~/.local/share, file cal-tui/calendar.ics
-func Load() (*model.DB, error)          // missing file => Seed(time.Now())
-func Save(db *model.DB) error           // atomic write (tmp + rename)
+func Load() (*model.DB, error)          // missing file => empty DB (first-run setup wizard)
+func Save(db *model.DB) error           // atomic write (tmp + rename); keeps one daily backup
+func Backups() ([]string, error)        // daily snapshots, newest first
+func RestoreBackup(name string) error   // "latest" or a snapshot name; saves pre-restore copy
 func Seed(now time.Time) *model.DB      // calendars Personal/Work/Family/Holidays + ~12 demo events
 func ID() string                        // random short id, e.g. "ev_" + 8 hex
 ```

@@ -12,3 +12,6 @@ cal-tui
 
 # Go workspace
 go.work
+
+# Serena project cache
+.serena/

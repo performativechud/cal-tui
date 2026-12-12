@@ -13,7 +13,9 @@ A fast, keyboard-first terminal calendar TUI built with Go, Bubble Tea, and Lipg
 - **Undo (`u`):** In-memory undo for event add/edit/delete, calendar changes, and `.ics` imports
 - **Per-occurrence changes:** Edit or delete one instance of a recurring event without touching the rest ("this event" vs "whole series")
 - **`.ics` Import / Export (`I`):** Import external `.ics` invites into any calendar or export your calendars. `TZID` and UTC times are converted to your local clock; exports use UTC so any client reads them correctly without a `VTIMEZONE` block.
-- **Desktop reminders:** `notify-send` fires before the next timed event. Set the lead in `S` (off/5/10/15/30 min; default 10).
+- **Desktop reminders:** `notify-send` fires before the next timed event. Set the lead in `S` (off/5/10/15/30 min; default 10). `cal-tui remind --install` adds a systemd user timer so reminders work while the app is closed.
+- **Backups:** one daily snapshot of the calendar file is kept (newest 7), with `cal-tui backups` / `cal-tui restore` to undo a bad change.
+- **Shell commands:** `cal-tui add`, `edit`, `delete`, `today`, `tomorrow`, `next`, `search`, `calendars`, `remind` — same data file as the TUI.
 - **Overlap warning:** Quick add and edits report the first event that clashes
 - **Mouse support:** Click, double-click, drag-to-select time ranges, drag month cells for multi-day all-day events, and scroll wheel navigation
 - **Themes (`T`):** Multiple built-in color themes persisted across sessions
@@ -69,9 +71,16 @@ cal-tui add "flight to lisbon nov 20 all day @personal"
 cal-tui today        # today's events
 cal-tui tomorrow     # tomorrow's events
 cal-tui next         # next 5 upcoming events
+cal-tui search alex  # upcoming events by title, calendar, or location
+cal-tui calendars    # calendars with event counts
+cal-tui edit "coffee" "coffee with alex thu 11am @work"
+cal-tui delete dentist
 cal-tui --version
 cal-tui help
 ```
+
+`edit` and `delete` need a query matching exactly one event title (or an event
+id printed by `search`). Both act on the whole recurring series.
 
 Handy aliases:
 
@@ -83,13 +92,30 @@ alias caln='cal-tui next'
 ### Background reminders
 
 The TUI shows desktop reminders while it is open. To get reminders even when
-the app is closed, run `cal-tui remind` on a timer — it fires a `notify-send`
-for any event starting inside your reminder lead and exits. Example cron entry
-(every 5 minutes):
+the app is closed, install the user timer once:
 
-```cron
-*/5 * * * * /home/YOU/.local/bin/cal-tui remind
+```bash
+cal-tui remind --install
 ```
+
+That enables a systemd user timer running `cal-tui remind` every 5 minutes;
+each event is announced once. If systemd is unavailable, the command prints an
+equivalent cron line. Remove it with `cal-tui remind --uninstall`.
+
+### Backups
+
+Every day you change the calendar, `cal-tui` keeps a snapshot in
+`~/.local/share/cal-tui/backups/` (the newest 7 are kept). List and restore
+them with:
+
+```bash
+cal-tui backups
+cal-tui restore            # latest snapshot
+cal-tui restore calendar-2026-12-01.ics
+```
+
+Restoring saves the current file first as `pre-restore-<timestamp>.ics`, so a
+restore can itself be undone.
 
 ---
 

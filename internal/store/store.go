@@ -97,6 +97,9 @@ func Load() (*model.DB, error) {
 
 // Lock prevents two cal-tui processes from writing the same data. The returned
 // func releases the lock; the OS drops it when the process exits.
+// ErrLocked reports that another cal-tui already holds the lock.
+var ErrLocked = errors.New("another cal-tui is already running")
+
 func Lock() (func(), error) {
 	dir := filepath.Dir(Path())
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -108,7 +111,7 @@ func Lock() (func(), error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("another cal-tui is already running")
+		return nil, ErrLocked
 	}
 	return func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
@@ -116,11 +119,14 @@ func Lock() (func(), error) {
 	}, nil
 }
 
-// Save writes the ICS file and state.json atomically.
+// Save writes the ICS file and state.json atomically. Before overwriting, it
+// keeps one snapshot per day so a bad edit can be undone with RestoreBackup.
 func Save(db *model.DB) error {
 	if err := os.MkdirAll(filepath.Dir(Path()), 0o755); err != nil {
 		return err
 	}
+	// Best effort: never block a real save because a snapshot could not be made.
+	_ = snapshotDaily()
 	if err := writeAtomic(Path(), []byte(renderICS(db))); err != nil {
 		return err
 	}
@@ -133,6 +139,113 @@ func Save(db *model.DB) error {
 		return err
 	}
 	return writeAtomic(statePath(), data)
+}
+
+// backupsDir holds daily snapshots next to the live calendar file.
+func backupsDir() string { return filepath.Join(filepath.Dir(Path()), "backups") }
+
+// backupPrefix marks daily snapshots so pruning never touches pre-restore files.
+const backupPrefix = "calendar-"
+
+const backupsKept = 7
+
+// snapshotDaily copies the current calendar to backups/calendar-YYYY-MM-DD.ics
+// once per day, keeping the newest backupsKept snapshots.
+func snapshotDaily() error {
+	data, err := os.ReadFile(Path())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	dir := backupsDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	name := filepath.Join(dir, backupPrefix+time.Now().Format("2006-01-02")+".ics")
+	if _, err := os.Stat(name); err == nil {
+		return nil
+	}
+	if err := writeAtomic(name, data); err != nil {
+		return err
+	}
+	pruneBackups(dir, backupsKept)
+	return nil
+}
+
+// pruneBackups deletes the oldest daily snapshots beyond keep.
+func pruneBackups(dir string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() && strings.HasPrefix(n, backupPrefix) && strings.HasSuffix(n, ".ics") {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for len(names) > keep {
+		_ = os.Remove(filepath.Join(dir, names[0]))
+		names = names[1:]
+	}
+}
+
+// Backups lists daily snapshots, newest first.
+func Backups() ([]string, error) {
+	entries, err := os.ReadDir(backupsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() && strings.HasPrefix(n, backupPrefix) && strings.HasSuffix(n, ".ics") {
+			names = append(names, n)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	return names, nil
+}
+
+// RestoreBackup replaces the live calendar with a snapshot name (or "latest").
+// The current file is saved first as pre-restore-<timestamp>.ics.
+func RestoreBackup(name string) error {
+	if name == "latest" {
+		names, err := Backups()
+		if err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			return errors.New("no backups yet")
+		}
+		name = names[0]
+	}
+	if strings.ContainsAny(name, `/\`) || !strings.HasPrefix(name, backupPrefix) || !strings.HasSuffix(name, ".ics") {
+		return fmt.Errorf("not a backup name: %q", name)
+	}
+	dir := backupsDir()
+	src := filepath.Join(dir, name)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if cur, err := os.ReadFile(Path()); err == nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		name := "pre-restore-" + time.Now().Format("20060102-150405") + ".ics"
+		if err := writeAtomic(filepath.Join(dir, name), cur); err != nil {
+			return err
+		}
+	}
+	return writeAtomic(Path(), data)
 }
 
 // ID returns a random event id like "ev_1a2b3c4d".

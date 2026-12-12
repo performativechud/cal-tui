@@ -1,10 +1,12 @@
 BIN   := cal-tui
 PREFIX?= $(HOME)/.local/bin
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -X main.version=$(VERSION)
 
 .PHONY: build install uninstall test run clean
 
 build:
-	go build -o $(BIN) .
+	go build -ldflags "$(LDFLAGS)" -o $(BIN) .
 
 # Make `cal-tui` callable from anywhere. ~/.local/bin is on most PATHs.
 install: build

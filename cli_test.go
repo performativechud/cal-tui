@@ -1,0 +1,99 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"cal-tui/internal/model"
+	"cal-tui/internal/store"
+)
+
+func testDB() *model.DB {
+	base := time.Date(2026, 12, 12, 9, 0, 0, 0, time.Local)
+	return &model.DB{
+		Calendars: []model.Calendar{{Name: "Personal", Slot: "peach", Visible: true}},
+		Events: []model.Event{
+			{ID: "ev_dentist", Title: "Dentist", Calendar: "Personal", Start: base},
+			{ID: "ev_checkup", Title: "Dentist checkup", Calendar: "Personal", Start: base.AddDate(0, 0, 1)},
+			{ID: "ev_pizza", Title: "Pizza night", Calendar: "Personal", Start: base.AddDate(0, 0, 2)},
+			{ID: "ev_override", Title: "Dentist", SeriesID: "ev_dentist", RecurrenceID: base},
+		},
+	}
+}
+
+func TestFindEventsSkipsOverrides(t *testing.T) {
+	got := findEvents(testDB(), "dentist")
+	if len(got) != 2 {
+		t.Fatalf("matches = %d, want 2 (overrides skipped)", len(got))
+	}
+}
+
+func TestFindEventsByID(t *testing.T) {
+	got := findEvents(testDB(), "EV_PIZZA")
+	if len(got) != 1 || got[0].ID != "ev_pizza" {
+		t.Fatalf("id lookup = %v, want ev_pizza", got)
+	}
+}
+
+func TestResolveEventAmbiguous(t *testing.T) {
+	_, err := resolveEvent(testDB(), "dentist")
+	if err == nil || !strings.Contains(err.Error(), "matches 2 events") {
+		t.Fatalf("err = %v, want ambiguity message", err)
+	}
+}
+
+func TestResolveEventUnique(t *testing.T) {
+	ev, err := resolveEvent(testDB(), "pizza")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.ID != "ev_pizza" {
+		t.Errorf("got %q, want ev_pizza", ev.ID)
+	}
+}
+
+func TestReminderSeenRoundTrip(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	key := "ev_1@1700000000"
+	if reminderSeen(key) {
+		t.Fatal("fresh state reported as seen")
+	}
+	if err := markReminderSeen(key); err != nil {
+		t.Fatal(err)
+	}
+	if !reminderSeen(key) {
+		t.Fatal("marked key not reported as seen")
+	}
+	if reminderSeen(key + "x") {
+		t.Fatal("different key reported as seen")
+	}
+}
+
+func TestCLIAddEditDelete(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if err := cliAdd("dentist tomorrow 3pm @personal"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(db.Events) != 1 {
+		t.Fatalf("events after add = %d, want 1", len(db.Events))
+	}
+	if err := cliEdit("dentist", "dentist tomorrow 4pm @personal"); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = store.Load()
+	if len(db.Events) != 1 || db.Events[0].Start.Hour() != 16 {
+		t.Fatalf("edit did not set 4pm: %+v", db.Events)
+	}
+	if err := cliDelete("dentist"); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = store.Load()
+	if len(db.Events) != 0 {
+		t.Fatalf("events after delete = %d, want 0", len(db.Events))
+	}
+}
