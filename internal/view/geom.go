@@ -76,10 +76,13 @@ func WeekLayout(o Options) WeekGeom {
 	return g
 }
 
-// hourSpan keeps the default 8:00-18:00 window but widens it to fit events so
-// nothing is silently invisible.
+// hourSpan returns the visible hour window: a fixed span of whole hours that
+// slides with o.ScrollHour, so scrolling moves the grid instead of growing it.
+// The base window starts at the earliest event hour so the day is visible on
+// open, but it never grows past 0-24.
 func hourSpan(o Options) (int, int) {
-	start, end := 8, 18
+	span := 10
+	start := 8
 	for _, oc := range o.Events {
 		if oc.AllDay {
 			continue
@@ -91,20 +94,32 @@ func hourSpan(o Options) (int, int) {
 		if oc.End.Minute() > 0 {
 			eh++
 		}
-		if eh > end {
-			end = eh
+		if eh-start > span {
+			span = eh - start
 		}
+	}
+	if span > 24 {
+		span = 24
+	}
+	start += o.ScrollHour
+	if start > 24-span {
+		start = 24 - span
 	}
 	if start < 0 {
 		start = 0
 	}
-	if end > 24 {
-		end = 24
+	return start, start + span
+}
+
+// ScrollHourFor clamps a desired first visible hour to the scrollable range.
+func ScrollHourFor(hour int) int {
+	if hour < 0 {
+		return 0
 	}
-	if end <= start {
-		end = start + 1
+	if hour > 14 {
+		return 14
 	}
-	return start, end
+	return hour
 }
 
 // ColX is the left cell of day column i.

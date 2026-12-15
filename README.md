@@ -166,7 +166,7 @@ Recurring events show a `↻` marker. Open one and:
 - Double-click an event to open it, or an empty slot to add one there
 - Drag in the week grid to select a time range
 - Drag in the month grid to select days for an all-day event
-- Scroll to move between periods
+- Scroll to move the visible hours in the week view; `[` `]` change the period
 
 ---
 
@@ -269,6 +269,48 @@ is sent anywhere; there is no account and no network access.
 
 You can edit `calendar.ics` by hand or copy it between machines. Do it while
 `cal-tui` is closed so the app does not overwrite your changes.
+
+---
+
+## Config file
+
+`cal-tui config` writes a starter config you can edit (it never overwrites an
+existing one). The file lives at:
+
+```text
+~/.config/cal-tui/config.json        (or $XDG_CONFIG_HOME/cal-tui/config.json)
+```
+
+Everything in it is optional. Restart the app after editing.
+
+```json
+{
+  "theme": "My Ocean",
+  "week_start": 1,
+  "default_view": 0,
+  "themes": [
+    {
+      "name": "My Ocean",
+      "bg": "#001122", "fg": "#eeeeee", "dim": "#555555", "border": "#223344",
+      "accent": "#3399ff", "accent_fg": "#001122", "surface": "#102030",
+      "slots": { "blue": "#2244ff", "red": "#ff5566" }
+    }
+  ]
+}
+```
+
+- `themes` adds palettes to the `T` theme picker. Pick any `name`.
+- `theme` sets the active theme at startup.
+- `week_start`: `0` Monday, `1` Sunday.
+- `default_view`: `0` week, `1` month, `2` agenda.
+- Slot names: `peach`, `blue`, `green`, `red`, `yellow`, `mauve`, `teal`,
+  `pink`. A calendar uses a slot color; event colors come from the palette.
+
+Changes you make in the app (theme, week start, view) are saved to
+`state.json`. A value set in `config.json` wins on the next start, so remove a
+config key if you want to keep changing that setting inside the app.
+
+
 
 ---
 

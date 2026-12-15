@@ -29,6 +29,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "cal-tui: cannot load calendar: %v\n", err)
 		os.Exit(1)
 	}
+	// Optional user config: custom themes and presentation overrides.
+	if err := store.LoadConfig(db); err != nil {
+		fmt.Fprintf(os.Stderr, "cal-tui: config ignored: %v\n", err)
+	}
 
 	p := tea.NewProgram(ui.New(db), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {

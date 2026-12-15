@@ -171,16 +171,26 @@ func TestClickSelectsDayThenDoubleClickAdds(t *testing.T) {
 	}
 }
 
-func TestWheelChangesPeriod(t *testing.T) {
+func TestWheelScrollsHours(t *testing.T) {
 	m := newTestModel(t)
 	start := m.cursor
 	m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown, X: 50, Y: 10})
-	if !m.cursor.Equal(start.AddDate(0, 0, 7)) {
-		t.Errorf("wheel cursor = %s, want %s", m.cursor, start.AddDate(0, 0, 7))
+	if m.scrollHour != 1 {
+		t.Errorf("wheel down scrollHour = %d, want 1", m.scrollHour)
+	}
+	if !m.cursor.Equal(start) {
+		t.Errorf("wheel changed the week: cursor = %s, want %s", m.cursor, start)
 	}
 	m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp, X: 50, Y: 10})
-	if !m.cursor.Equal(start) {
-		t.Errorf("wheel back = %s, want %s", m.cursor, start)
+	if m.scrollHour != 0 {
+		t.Errorf("wheel back scrollHour = %d, want 0", m.scrollHour)
+	}
+	// The range is clamped at both ends.
+	for i := 0; i < 40; i++ {
+		m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp, X: 50, Y: 10})
+	}
+	if m.scrollHour != 0 {
+		t.Errorf("scrollHour floor = %d, want 0", m.scrollHour)
 	}
 }
 

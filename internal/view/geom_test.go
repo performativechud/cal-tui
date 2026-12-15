@@ -110,6 +110,25 @@ func TestMinuteAtSnaps(t *testing.T) {
 	}
 }
 
+// TestHourSpanScrolls checks the window keeps a fixed span and slides.
+func TestHourSpanScrolls(t *testing.T) {
+	o := testOptions()
+	s, e := hourSpan(o)
+	if e-s != 10 || s != 8 {
+		t.Errorf("default window = %d-%d, want 8-18", s, e)
+	}
+	o.ScrollHour = 3
+	s, e = hourSpan(o)
+	if s != 11 || e-s != 10 {
+		t.Errorf("scrolled window = %d-%d, want 11-21", s, e)
+	}
+	o.ScrollHour = 99
+	s, e = hourSpan(o)
+	if e > 24 || e-s != 10 {
+		t.Errorf("over-scrolled window = %d-%d, want span 10 ending at 24", s, e)
+	}
+}
+
 // TestMonthHitDayCell checks a month cell click resolves to the right day.
 func TestMonthHitDayCell(t *testing.T) {
 	o := testOptions()

@@ -66,6 +66,21 @@ func ByName(name string) (Theme, bool) {
 	return Theme{}, false
 }
 
+// Register adds or replaces a theme in All, for user themes from the config
+// file. The fallback stays at index 0.
+func Register(t Theme) {
+	if t.Name == "" {
+		return
+	}
+	for i := range All {
+		if All[i].Name == t.Name {
+			All[i] = t
+			return
+		}
+	}
+	All = append(All, t)
+}
+
 // Fallback returns the default theme.
 func Fallback() Theme {
 	if len(All) == 0 {

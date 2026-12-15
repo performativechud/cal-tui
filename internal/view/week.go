@@ -40,6 +40,10 @@ type Options struct {
 
 	// WeekStart is 0 for Monday (default) or 1 for Sunday.
 	WeekStart int
+
+	// ScrollHour shifts the visible hour window in the week view. Positive
+	// values show later hours; the window always stays inside 0-24.
+	ScrollHour int
 }
 
 // PeriodLabel returns the header title for a view kind (0 week, 1 month, 2 agenda).

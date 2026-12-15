@@ -28,6 +28,7 @@ var helpGroups = []helpGroup{
 	{"Navigation", []helpRow{
 		{"h j k l / arrows", "move cursor"},
 		{"[ ]", "previous / next period"},
+		{"pgup / pgdn", "scroll hours (week view)"},
 		{"t", "jump to today"},
 		{"enter", "open selected event"},
 	}},
@@ -53,7 +54,7 @@ var helpGroups = []helpGroup{
 		{"double-click", "open event or add at slot"},
 		{"drag (week)", "select a time range, then type a title"},
 		{"drag (month)", "select days for an all-day event"},
-		{"wheel", "previous / next period"},
+		{"wheel", "scroll hours in the week view"},
 	}},
 	{"App", []helpRow{
 		{"S", "settings, including reminder lead"},

@@ -82,6 +82,10 @@ type Model struct {
 
 	// notified tracks events already sent a desktop reminder this run.
 	notified map[string]bool
+
+	// scrollHour is the first visible hour of the week grid; mouse wheel and
+	// pgup/pgdown move it.
+	scrollHour int
 }
 
 type undoEntry struct {
@@ -319,6 +323,10 @@ func (m Model) updateGlobal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.cursor = m.cursor.AddDate(0, 0, 7)
+	case "pgup":
+		m.scrollHour = view.ScrollHourFor(m.scrollHour - 3)
+	case "pgdown":
+		m.scrollHour = view.ScrollHourFor(m.scrollHour + 3)
 	case "enter":
 		return m.enterSelected(), nil
 	}
@@ -361,15 +369,16 @@ func (m *Model) clampAgendaRow() {
 // currentOptions builds view options for the active view.
 func (m Model) currentOptions(from time.Time) view.Options {
 	return view.Options{
-		Now:       m.now,
-		Cursor:    m.cursor,
-		From:      from,
-		Width:     m.mainWidth(),
-		Height:    m.bodyHeight(),
-		Cals:      m.db.Calendars,
-		Theme:     m.th,
-		AgendaRow: m.agendaRow,
-		WeekStart: m.db.Settings.WeekStart,
+		Now:        m.now,
+		Cursor:     m.cursor,
+		From:       from,
+		Width:      m.mainWidth(),
+		Height:     m.bodyHeight(),
+		Cals:       m.db.Calendars,
+		Theme:      m.th,
+		AgendaRow:  m.agendaRow,
+		WeekStart:  m.db.Settings.WeekStart,
+		ScrollHour: m.scrollHour,
 	}
 }
 
@@ -481,20 +490,12 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	if ev.IsWheel() {
 		up := ev.Button == tea.MouseButtonWheelUp
-		if m.view == 2 {
-			// Agenda scrolls through periods (cheap and predictable).
-			if up {
-				m.cursor = m.cursor.AddDate(0, 0, -14)
-			} else {
-				m.cursor = m.cursor.AddDate(0, 0, 14)
-			}
-			m.agendaRow = 0
-			return m, nil
-		}
+		// The wheel scrolls time inside the current period. Whole periods
+		// stay on [ ] so a stray scroll cannot change the week.
 		if up {
-			m.cursor = m.shift(-1)
+			m.scrollHour = view.ScrollHourFor(m.scrollHour - 1)
 		} else {
-			m.cursor = m.shift(1)
+			m.scrollHour = view.ScrollHourFor(m.scrollHour + 1)
 		}
 		return m, nil
 	}
@@ -1246,16 +1247,17 @@ func (m Model) View() string {
 	occs := m.db.Occurrences(from, to)
 
 	opts := view.Options{
-		Now:       m.now,
-		Cursor:    m.cursor,
-		From:      from,
-		Width:     mainW,
-		Height:    bodyH,
-		Events:    occs,
-		Cals:      m.db.Calendars,
-		Theme:     m.th,
-		AgendaRow: m.agendaRow,
-		WeekStart: m.db.Settings.WeekStart,
+		Now:        m.now,
+		Cursor:     m.cursor,
+		From:       from,
+		Width:      mainW,
+		Height:     bodyH,
+		Events:     occs,
+		Cals:       m.db.Calendars,
+		Theme:      m.th,
+		AgendaRow:  m.agendaRow,
+		WeekStart:  m.db.Settings.WeekStart,
+		ScrollHour: m.scrollHour,
 	}
 	if m.dragging {
 		opts.SelDay = m.dragDay

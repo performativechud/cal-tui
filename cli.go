@@ -47,6 +47,7 @@ COMMANDS:
   remind --install  install a systemd user timer (every 5 minutes)
   remind --uninstall
                     remove that timer
+  config            write a starter config file (custom themes, settings)
   help              show this help
 
 OPTIONS:
@@ -146,6 +147,11 @@ func runCLI(args []string) int {
 			return cliFail(err)
 		}
 		return 0
+	case "config":
+		if err := cliConfig(); err != nil {
+			return cliFail(err)
+		}
+		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "cal-tui: unknown command %q\n\n", args[0])
 		usage()
@@ -154,6 +160,21 @@ func runCLI(args []string) int {
 }
 
 func usage() { fmt.Print(cliUsage) }
+
+// cliConfig writes a starter config file the first time, then prints its path.
+func cliConfig() error {
+	db, err := store.Load()
+	if err != nil {
+		return err
+	}
+	path, err := store.WriteConfig(db)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Config: %s\n", path)
+	fmt.Println("Edit themes, theme, week_start, and default_view, then restart cal-tui.")
+	return nil
+}
 
 func cliFail(err error) int {
 	fmt.Fprintf(os.Stderr, "cal-tui: %v\n", err)
