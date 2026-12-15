@@ -172,7 +172,7 @@ func Parse(input string, now time.Time, calendars []string) Result {
 
 		// Series end: "until <date>" or "for <n> times".
 		if w == "until" && i+1 < len(words) {
-			if d, n, ok := parseDate(words, i+1, now); ok {
+			if d, n, ok := parseDateWith(words, i+1, now, nearestYear); ok {
 				recurUntil = d.AddDate(0, 0, 1) // inclusive day
 				consume(i, 1+n)
 				continue
@@ -476,6 +476,12 @@ func weekdayFrom(now time.Time, wd time.Weekday, strict bool) time.Time {
 
 // parseDate handles ISO dates, slash dates, and month/day or day+month pairs.
 func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
+	return parseDateWith(words, i, now, futureYear)
+}
+
+// parseDateWith is parseDate with a pluggable year picker for bare dates that
+// omit the year (e.g. "dec 1"): futureYear rolls forward, nearestYear snaps.
+func parseDateWith(words []string, i int, now time.Time, pickYear func(time.Month, int, time.Time) int) (time.Time, int, bool) {
 	w := strings.ToLower(words[i])
 
 	if parts := strings.Split(w, "-"); len(parts) == 3 {
@@ -490,7 +496,7 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 	if parts := strings.Split(w, "/"); len(parts) == 2 {
 		if m, err1 := strconv.Atoi(parts[0]); err1 == nil {
 			if d, err2 := strconv.Atoi(parts[1]); err2 == nil {
-				y := futureYear(time.Month(m), d, now)
+				y := pickYear(time.Month(m), d, now)
 				if validDay(y, time.Month(m), d) {
 					return time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.Local), 1, true
 				}
@@ -509,7 +515,7 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 				}
 			}
 			if !explicit {
-				y = futureYear(m, d, now)
+				y = pickYear(m, d, now)
 			}
 			if validDay(y, m, d) {
 				return time.Date(y, m, d, 0, 0, 0, 0, time.Local), n, true
@@ -525,7 +531,7 @@ func parseDate(words []string, i int, now time.Time) (time.Time, int, bool) {
 				}
 			}
 			if !explicit {
-				y = futureYear(m, d, now)
+				y = pickYear(m, d, now)
 			}
 			if validDay(y, m, d) {
 				return time.Date(y, m, d, 0, 0, 0, 0, time.Local), n, true
@@ -548,6 +554,27 @@ func futureYear(m time.Month, d int, now time.Time) int {
 		y++
 	}
 	return y
+}
+
+// nearestYear picks the year that puts m/d closest to now. Used for "until"
+// dates so "until dec 1" on Dec 15 means the recent Dec 1, not next year.
+func nearestYear(m time.Month, d int, now time.Time) int {
+	today := truncDay(now)
+	best, bestGap := now.Year(), time.Duration(1<<62)
+	for _, y := range []int{now.Year() - 1, now.Year(), now.Year() + 1} {
+		if !validDay(y, m, d) {
+			continue
+		}
+		t := time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+		gap := t.Sub(today)
+		if gap < 0 {
+			gap = -gap
+		}
+		if gap < bestGap {
+			best, bestGap = y, gap
+		}
+	}
+	return best
 }
 
 // parseDateRange parses "Jan 5 - 7", "Jan 30 - Feb 2" or two ISO dates joined

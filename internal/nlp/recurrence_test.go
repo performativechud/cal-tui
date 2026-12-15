@@ -67,6 +67,11 @@ func TestParseRecurrenceEnd(t *testing.T) {
 	if !got.RecurUntil.Equal(want) {
 		t.Errorf("RecurUntil = %s, want %s (day after dec 1)", got.RecurUntil, want)
 	}
+	// A past bare "until" date snaps to the recent same year, not next year.
+	got = Parse("payroll every 2 weeks until nov 1", refNow, refCalendars)
+	if got.RecurUntil.Year() != 2026 {
+		t.Errorf("until nov 1 recollected year = %d, want 2026 (nearest)", got.RecurUntil.Year())
+	}
 	// "for N times" sets a count.
 	got = Parse("standup every weekday 9am for 5 times", refNow, refCalendars)
 	if got.RecurCount != 5 {

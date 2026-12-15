@@ -128,7 +128,9 @@ standup every weekday 9am for 5 times
 ```
 
 Add a series end in the same line: `until <date>` stops after that day,
-`for <n> times` caps the number of occurrences.
+`for <n> times` caps the number of occurrences. A bare `until` date without a
+year picks the nearest one, so `until dec 1` written on Dec 15 ends the series
+this year instead of skipping ahead.
 
 Or press `Tab` while adding, then press `r` to cycle:
 
