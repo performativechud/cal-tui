@@ -18,6 +18,12 @@ type Result struct {
 	End        time.Time
 	AllDay     bool
 	Recurrence model.Recurrence
+	// RecurInterval is "every N <unit>"; zero means one.
+	RecurInterval int
+	// RecurCount limits the series to N occurrences; zero means forever.
+	RecurCount int
+	// RecurUntil is an optional last day of the series; zero means forever.
+	RecurUntil time.Time
 	Matched    []string
 	Valid      bool
 }
@@ -67,6 +73,9 @@ func Parse(input string, now time.Time, calendars []string) Result {
 	var endDay time.Time
 	rangeSet := false
 	var rec model.Recurrence
+	recurInterval := 0
+	recurCount := 0
+	var recurUntil time.Time
 
 	consume := func(i int, n int) {
 		for k := i; k < i+n && k < len(words); k++ {
@@ -115,6 +124,16 @@ func Parse(input string, now time.Time, calendars []string) Result {
 			continue
 		}
 		if w == "every" && next != "" {
+			// "every 2 weeks" -> interval form.
+			if n, err := strconv.Atoi(next); err == nil && n > 0 && i+2 < len(words) {
+				unit := strings.ToLower(words[i+2])
+				if r, ok := unitRecurrence(unit); ok {
+					rec = r
+					recurInterval = n
+					consume(i, 3)
+					continue
+				}
+			}
 			switch next {
 			case "day":
 				rec = model.Daily
@@ -147,6 +166,30 @@ func Parse(input string, now time.Time, calendars []string) Result {
 				day = weekdayFrom(now, wd, false)
 				daySet, weekdaySet = true, true
 				consume(i, 2)
+				continue
+			}
+		}
+
+		// Series end: "until <date>" or "for <n> times".
+		if w == "until" && i+1 < len(words) {
+			if d, n, ok := parseDate(words, i+1, now); ok {
+				recurUntil = d.AddDate(0, 0, 1) // inclusive day
+				consume(i, 1+n)
+				continue
+			}
+		}
+		if w == "for" && next != "" {
+			if n, err := strconv.Atoi(next); err == nil && n > 0 &&
+				i+2 < len(words) && strings.HasPrefix(strings.ToLower(words[i+2]), "time") {
+				recurCount = n
+				consume(i, 3)
+				continue
+			}
+		}
+		if w == "times" && i > 0 && !used[i-1] {
+			if n, err := strconv.Atoi(strings.ToLower(words[i-1])); err == nil && n > 0 {
+				recurCount = n
+				consume(i-1, 2)
 				continue
 			}
 		}
@@ -285,6 +328,9 @@ func Parse(input string, now time.Time, calendars []string) Result {
 	}
 
 	res.Recurrence = rec
+	res.RecurInterval = recurInterval
+	res.RecurCount = recurCount
+	res.RecurUntil = recurUntil
 	// A weekday series always begins on a weekday.
 	if rec == model.Weekdays {
 		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
@@ -393,6 +439,22 @@ func sameDay(a, b time.Time) bool {
 	return a.Year() == b.Year() && a.Month() == b.Month() && a.Day() == b.Day()
 }
 
+// unitRecurrence maps a recurrence unit word to its rule.
+func unitRecurrence(unit string) (model.Recurrence, bool) {
+	switch unit {
+	case "day", "days":
+		return model.Daily, true
+	case "week", "weeks":
+		return model.Weekly, true
+	case "month", "months":
+		return model.Monthly, true
+	case "year", "years":
+		return model.Yearly, true
+	}
+	return model.Once, false
+}
+
+// matchCalendar maps a @tag (case-insensitive) to the stored calendars.
 func matchCalendar(name string, calendars []string) (string, bool) {
 	for _, c := range calendars {
 		if strings.EqualFold(c, name) {

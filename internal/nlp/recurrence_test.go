@@ -56,3 +56,25 @@ func TestPreviewShowsRecurrence(t *testing.T) {
 		t.Errorf("Preview = %q, want %q", got, want)
 	}
 }
+
+func TestParseRecurrenceEnd(t *testing.T) {
+	// "until <date>" sets an inclusive last day.
+	got := Parse("gym every day 6pm until dec 1", refNow, refCalendars)
+	if got.Recurrence != model.Daily {
+		t.Fatalf("recurrence = %q, want daily", got.Recurrence)
+	}
+	want := time.Date(2026, time.December, 2, 0, 0, 0, 0, time.Local)
+	if !got.RecurUntil.Equal(want) {
+		t.Errorf("RecurUntil = %s, want %s (day after dec 1)", got.RecurUntil, want)
+	}
+	// "for N times" sets a count.
+	got = Parse("standup every weekday 9am for 5 times", refNow, refCalendars)
+	if got.RecurCount != 5 {
+		t.Errorf("RecurCount = %d, want 5", got.RecurCount)
+	}
+	// "every N weeks" sets an interval.
+	got = Parse("review every 2 weeks 3pm", refNow, refCalendars)
+	if got.Recurrence != model.Weekly || got.RecurInterval != 2 {
+		t.Errorf("recurrence = %q interval = %d, want weekly/2", got.Recurrence, got.RecurInterval)
+	}
+}

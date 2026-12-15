@@ -83,7 +83,8 @@ Supported words:
 | Times | `9am`, `9:30am`, `14:30`, `noon`, `midnight`, `2-3pm` |
 | Durations | `30m`, `1h`, `1.5h` |
 | All day | `all day` |
-| Repeats | `every day`, `every weekday`, `every week`, `every month`, `every year`, `every monday` |
+| Repeats | `every day`, `every weekday`, `every week`, `every month`, `every year`, `every monday`, `every 2 weeks` |
+| Series end | `until dec 1`, `for 5 times` |
 | Calendar | `@work`, `@personal` (case-insensitive) |
 
 ---
@@ -122,7 +123,12 @@ standup every weekday 9am
 rent every month 5pm
 sync every monday 11am
 review every year 9am
+payroll every 2 weeks until dec 1
+standup every weekday 9am for 5 times
 ```
+
+Add a series end in the same line: `until <date>` stops after that day,
+`for <n> times` caps the number of occurrences.
 
 Or press `Tab` while adding, then press `r` to cycle:
 
@@ -145,6 +151,8 @@ Recurring events show a `↻` marker. Open one and:
 | `1` `2` `3` | Week / Month / Agenda view |
 | `[` `]` | Previous / next period |
 | `t` | Jump to today |
+| `g` | Go to a date (`dec 25`, `next monday`) |
+| `pgup` / `pgdn` | Scroll hours in the week view |
 | `h j k l` or arrows | Move around |
 | `Enter` | Open the selected event |
 | `a` | Add an event |
@@ -166,7 +174,8 @@ Recurring events show a `↻` marker. Open one and:
 - Double-click an event to open it, or an empty slot to add one there
 - Drag in the week grid to select a time range
 - Drag in the month grid to select days for an all-day event
-- Scroll to move the visible hours in the week view; `[` `]` change the period
+- Scroll to move the visible hours in the week view, page months in the month
+  view, and step the agenda rows
 
 ---
 

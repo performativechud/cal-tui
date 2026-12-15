@@ -31,6 +31,7 @@ const (
 	modalSetup
 	modalCalMgr
 	modalICS
+	modalGoTo
 )
 
 // Model is the root Bubble Tea model.
@@ -53,6 +54,7 @@ type Model struct {
 	setup     SetupWizard
 	calMgr    CalManager
 	icsModal  ICSModal
+	goTo      GoTo
 
 	toast     string
 	toastSeen time.Time
@@ -268,6 +270,16 @@ func (m Model) updateGlobal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		m.cursor = startOfDay(m.now)
 		m.agendaRow = 0
+		// Scrolling moves the week window; reset it so "today" is in view.
+		if y := m.now.Hour(); y >= 10 {
+			m.scrollHour = view.ScrollHourFor(y - 2)
+		} else {
+			m.scrollHour = 0
+		}
+	case "g":
+		m.goTo = NewGoTo(m.now)
+		m.modal = modalGoTo
+		return m, m.goTo.Input.Focus()
 	case "a":
 		m.quickAdd = NewQuickAdd(m.now, m.db.Calendars)
 		m.modal = modalQuickAdd
@@ -821,6 +833,26 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.icsModal, cmd = m.icsModal.Update(msg)
 		return m, cmd
 	}
+	if m.modal == modalGoTo {
+		if key, ok := msg.(tea.KeyMsg); ok && key.String() == "esc" {
+			m.modal = modalNone
+			m.goTo.Input.Blur()
+			return m, nil
+		}
+		var cmd tea.Cmd
+		var done bool
+		m.goTo, cmd, done = m.goTo.Update(msg)
+		if done {
+			m.cursor = m.goTo.Date
+			m.agendaRow = 0
+			m.modal = modalNone
+			m.goTo.Input.Blur()
+			m.toast = "Jumped to " + m.cursor.Format("Mon Jan 2")
+			m.toastSeen = m.now
+			return m, nil
+		}
+		return m, cmd
+	}
 	if m.modal == modalDetail {
 		key, isKey := msg.(tea.KeyMsg)
 		if !isKey {
@@ -1051,13 +1083,16 @@ func (m Model) saveQuickAdd() Model {
 		rec = m.quickAdd.Recurrence
 	}
 	ev := model.Event{
-		ID:         store.ID(),
-		Title:      r.Title,
-		Calendar:   cal,
-		Start:      r.Start,
-		End:        r.End,
-		AllDay:     r.AllDay,
-		Recurrence: rec,
+		ID:            store.ID(),
+		Title:         r.Title,
+		Calendar:      cal,
+		Start:         r.Start,
+		End:           r.End,
+		AllDay:        r.AllDay,
+		Recurrence:    rec,
+		RecurInterval: r.RecurInterval,
+		RecurCount:    r.RecurCount,
+		RecUntil:      r.RecurUntil,
 	}
 	if m.quickAdd.Expanded {
 		ev.Location = m.quickAdd.Location
@@ -1091,6 +1126,9 @@ func (m Model) saveQuickAdd() Model {
 		}
 		// No composer field edits the recurrence end; never drop it.
 		ev.RecUntil = orig.RecUntil
+		ev.RecurInterval = orig.RecurInterval
+		ev.RecurCount = orig.RecurCount
+		ev.RecurMonthDay = orig.RecurMonthDay
 		ev.TZID = orig.TZID
 		ev.Notes = orig.Notes
 		ev.SeriesID = orig.SeriesID
@@ -1419,6 +1457,13 @@ func (m Model) overlayModal(base string, w, h int) string {
 			bh = h - 1
 		}
 		body = m.icsModal.View(m.th, bw-4, bh-2)
+	case modalGoTo:
+		title, hints = "Go to date", "enter jump  esc close"
+		bh = 6
+		if bh > h-1 {
+			bh = h - 1
+		}
+		body = m.goTo.View(m.th, bw-4, bh-2)
 	case modalDetail:
 		title, hints = "Event", m.detail.Hints()
 		bh = 14

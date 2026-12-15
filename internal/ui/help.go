@@ -30,6 +30,7 @@ var helpGroups = []helpGroup{
 		{"[ ]", "previous / next period"},
 		{"pgup / pgdn", "scroll hours (week view)"},
 		{"t", "jump to today"},
+		{"g", "go to a date (dec 25, next monday)"},
 		{"enter", "open selected event"},
 	}},
 	{"Views", []helpRow{
@@ -43,6 +44,7 @@ var helpGroups = []helpGroup{
 		{"a", "add event"},
 		{"tab", "expand quick add"},
 		{"r", "cycle repeat (in expanded add)"},
+		{"r + text", "\"every 2 weeks\", \"until dec 1\", \"for 5 times\""},
 		{"@name", "pick calendar in input"},
 		{"enter", "open selected event"},
 		{"e / d", "edit / delete (detail open)"},

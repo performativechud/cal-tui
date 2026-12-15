@@ -332,6 +332,7 @@ func TestModalFrames(t *testing.T) {
 			"search":   func(m Model) Model { return press(m, "/") },
 			"settings": func(m Model) Model { return press(m, "S") },
 			"help":     func(m Model) Model { return press(m, "?") },
+			"goto":     func(m Model) Model { return press(m, "g") },
 		} {
 			m := newTestModel(t)
 			m = update(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
@@ -349,6 +350,7 @@ func TestModalEscClosesEach(t *testing.T) {
 		"search":   func(m Model) Model { return press(m, "/") },
 		"settings": func(m Model) Model { return press(m, "S") },
 		"help":     func(m Model) Model { return press(m, "?") },
+		"goto":     func(m Model) Model { return press(m, "g") },
 	} {
 		m := newTestModel(t)
 		m = open(m)
@@ -359,6 +361,33 @@ func TestModalEscClosesEach(t *testing.T) {
 		if m.modal != modalNone {
 			t.Errorf("%s: modal = %v after esc, want none", name, m.modal)
 		}
+	}
+}
+
+func TestGoToJump(t *testing.T) {
+	m := newTestModel(t)
+	m = press(m, "g")
+	if m.modal != modalGoTo {
+		t.Fatalf("g did not open the go-to prompt, modal = %v", m.modal)
+	}
+	for _, r := range "dec 25" {
+		m = update(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m = press(m, "enter")
+	if m.modal != modalNone {
+		t.Errorf("modal = %v after jump, want none", m.modal)
+	}
+	if m.cursor.Month() != time.December || m.cursor.Day() != 25 {
+		t.Errorf("cursor = %s, want December 25", m.cursor)
+	}
+}
+
+func TestTodayResetsScroll(t *testing.T) {
+	m := newTestModel(t)
+	m.scrollHour = 10
+	m = press(m, "t")
+	if m.scrollHour > 22 || m.scrollHour < 0 {
+		t.Errorf("scrollHour = %d after t, out of range", m.scrollHour)
 	}
 }
 
