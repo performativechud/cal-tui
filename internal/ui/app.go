@@ -490,12 +490,30 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	if ev.IsWheel() {
 		up := ev.Button == tea.MouseButtonWheelUp
-		// The wheel scrolls time inside the current period. Whole periods
-		// stay on [ ] so a stray scroll cannot change the week.
-		if up {
-			m.scrollHour = view.ScrollHourFor(m.scrollHour - 1)
-		} else {
-			m.scrollHour = view.ScrollHourFor(m.scrollHour + 1)
+		switch m.view {
+		case 2:
+			// Agenda: move the selection through its rows.
+			if up {
+				m.agendaRow--
+			} else {
+				m.agendaRow++
+			}
+			m.clampAgendaRow()
+		case 1:
+			// Month: the grid has no scroll axis, so the wheel pages months.
+			if up {
+				m.cursor = m.shift(-1)
+			} else {
+				m.cursor = m.shift(1)
+			}
+			m.agendaRow = 0
+		default:
+			// Week: slide the visible hour window. Periods stay on [ ].
+			if up {
+				m.scrollHour = view.ScrollHourFor(m.scrollHour - 1)
+			} else {
+				m.scrollHour = view.ScrollHourFor(m.scrollHour + 1)
+			}
 		}
 		return m, nil
 	}

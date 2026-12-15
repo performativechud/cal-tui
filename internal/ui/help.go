@@ -54,7 +54,7 @@ var helpGroups = []helpGroup{
 		{"double-click", "open event or add at slot"},
 		{"drag (week)", "select a time range, then type a title"},
 		{"drag (month)", "select days for an all-day event"},
-		{"wheel", "scroll hours in the week view"},
+		{"wheel", "week: hours · month: months · agenda: rows"},
 	}},
 	{"App", []helpRow{
 		{"S", "settings, including reminder lead"},

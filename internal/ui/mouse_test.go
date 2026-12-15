@@ -194,6 +194,36 @@ func TestWheelScrollsHours(t *testing.T) {
 	}
 }
 
+func TestWheelMonthPagesMonths(t *testing.T) {
+	m := newTestModel(t)
+	m = press(m, "2")
+	start := m.cursor
+	m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown, X: 50, Y: 10})
+	if !m.cursor.Equal(start.AddDate(0, 1, 0)) {
+		t.Errorf("month wheel cursor = %s, want %s", m.cursor, start.AddDate(0, 1, 0))
+	}
+	m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp, X: 50, Y: 10})
+	if !m.cursor.Equal(start) {
+		t.Errorf("month wheel back = %s, want %s", m.cursor, start)
+	}
+}
+
+func TestWheelAgendaMovesRow(t *testing.T) {
+	m := newTestModel(t)
+	m = press(m, "3")
+	if m.agendaRow != 0 {
+		t.Fatalf("agenda start row = %d, want 0", m.agendaRow)
+	}
+	m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown, X: 50, Y: 10})
+	if m.agendaRow != 1 {
+		t.Errorf("agenda wheel row = %d, want 1", m.agendaRow)
+	}
+	m = update(m, tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp, X: 50, Y: 10})
+	if m.agendaRow != 0 {
+		t.Errorf("agenda wheel back row = %d, want 0", m.agendaRow)
+	}
+}
+
 func TestSidebarCalendarClickToggles(t *testing.T) {
 	m := newTestModel(t)
 	upcoming := m.db.Occurrences(m.now, m.now.AddDate(0, 0, 60))
