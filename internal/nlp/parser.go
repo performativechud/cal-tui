@@ -306,6 +306,20 @@ func Parse(input string, now time.Time, calendars []string) Result {
 			consume(i, 1)
 			continue
 		}
+
+		// Explicit "no repeat" / "once" clears any recurrence, for edit.
+		if (w == "once" || w == "never") && next == "repeat" {
+			rec = model.Once
+			recurInterval, recurCount, recurUntil = 0, 0, time.Time{}
+			consume(i, 2)
+			continue
+		}
+		if w == "once" {
+			rec = model.Once
+			recurInterval, recurCount, recurUntil = 0, 0, time.Time{}
+			consume(i, 1)
+			continue
+		}
 	}
 
 	// Title.

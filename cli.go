@@ -35,9 +35,12 @@ COMMANDS:
                     replace the title/time of the one event matching <query>
                     "cal-tui edit dentist dentist mon 4pm @family"
   delete <query>    delete the one event matching <query> (whole series)
+  delete <query> on <date>
+                    delete only the occurrence on <date>
+                    "cal-tui delete gym on dec 3"
   today             list today's events
   tomorrow          list tomorrow's events
-  next              list the next 5 upcoming events
+  next [days]       list the next 5 upcoming events (default 90-day window)
   search <query>    search upcoming events by title, calendar, or location
   calendars         list calendars with their event counts
   backups           list daily backups of the calendar file
@@ -66,7 +69,8 @@ With no command, the interactive calendar opens. Press ? inside for shortcut
 help. Add events quickly while the app is open too: press 'a' and type
 naturally, exactly as you would with "add".
 
-edit and delete act on the whole recurring series, not one occurrence.
+edit and delete act on the whole recurring series by default. Add "on <date>"
+to delete a single occurrence of a series.
 `
 
 func runCLI(args []string) int {
@@ -97,7 +101,13 @@ func runCLI(args []string) int {
 		}
 		return 0
 	case "next":
-		if err := cliNext(); err != nil {
+		days := 90
+		if len(args) > 1 {
+			if n, err := strconv.Atoi(args[1]); err == nil && n > 0 {
+				days = n
+			}
+		}
+		if err := cliNext(days); err != nil {
 			return cliFail(err)
 		}
 		return 0
@@ -120,11 +130,11 @@ func runCLI(args []string) int {
 		}
 		return 0
 	case "delete":
-		query := strings.Join(args[1:], " ")
-		if query == "" {
-			return cliFail(fmt.Errorf("usage: cal-tui delete <query>"))
+		query, when, single, err := parseDeleteArgs(args[1:])
+		if err != nil {
+			return cliFail(err)
 		}
-		if err := cliDelete(query); err != nil {
+		if err := cliDelete(query, when, single); err != nil {
 			return cliFail(err)
 		}
 		return 0
@@ -271,15 +281,15 @@ func cliDay(day time.Time) error {
 	return nil
 }
 
-func cliNext() error {
+func cliNext(days int) error {
 	db, err := store.Load()
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	occs := db.Occurrences(now, now.AddDate(0, 0, 90))
+	occs := db.Occurrences(now, now.AddDate(0, 0, days))
 	if len(occs) == 0 {
-		return fmt.Errorf("no upcoming events in the next 90 days")
+		return fmt.Errorf("no upcoming events in the next %d days", days)
 	}
 	n := 5
 	if len(occs) < n {
@@ -440,6 +450,11 @@ func cliEdit(query, text string) error {
 		if !r.RecurUntil.IsZero() {
 			ev.RecUntil = r.RecurUntil
 		}
+	} else if hasWord(r.Matched, "once") || hasWord(r.Matched, "never") {
+		// "once" / "never repeat" clears the series on edit.
+		ev.Recurrence = model.Once
+		ev.RecurInterval, ev.RecurCount, ev.RecUntil = 0, 0, time.Time{}
+		ev.ExDates = nil
 	}
 	if r.Calendar != "" {
 		ev.Calendar = r.Calendar
@@ -468,7 +483,7 @@ func cliEdit(query, text string) error {
 	return nil
 }
 
-func cliDelete(query string) error {
+func cliDelete(query string, when time.Time, single bool) error {
 	unlock, err := lockStore()
 	if err != nil {
 		return err
@@ -482,6 +497,18 @@ func cliDelete(query string) error {
 	if err != nil {
 		return err
 	}
+	if single && ev.Recurrence != model.Once {
+		start, ok := occurrenceOn(db, ev, when)
+		if !ok {
+			return fmt.Errorf("%q has no occurrence on %s", ev.Title, when.Format("Mon Jan 2"))
+		}
+		db.ExcludeOccurrence(ev.ID, start)
+		if err := store.Save(db); err != nil {
+			return err
+		}
+		fmt.Printf("Deleted %q on %s\n", ev.Title, when.Format("Mon Jan 2"))
+		return nil
+	}
 	db.RemoveSeries(ev.ID)
 	if err := store.Save(db); err != nil {
 		return err
@@ -492,6 +519,57 @@ func cliDelete(query string) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+// hasWord reports whether words contains w (case-insensitive).
+func hasWord(words []string, w string) bool {
+	for _, x := range words {
+		if strings.EqualFold(x, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseDeleteArgs splits "query on <date>" into the query and a single-day
+// delete. Without " on " the whole series is deleted.
+func parseDeleteArgs(args []string) (query string, when time.Time, single bool, err error) {
+	if len(args) == 0 {
+		return "", time.Time{}, false, fmt.Errorf("usage: cal-tui delete <query> [on <date>]")
+	}
+	q := strings.Join(args, " ")
+	if idx := strings.LastIndex(strings.ToLower(q), " on "); idx > 0 {
+		dateText := q[idx+len(" on "):]
+		if d, ok := parseDeleteDate(dateText); ok {
+			return strings.TrimSpace(q[:idx]), d, true, nil
+		}
+	}
+	return q, time.Time{}, false, nil
+}
+
+// parseDeleteDate resolves a date phrase ("dec 3", "2026-12-03", "tomorrow")
+// to a day. It reuses the event parser so date syntax stays consistent.
+func parseDeleteDate(text string) (time.Time, bool) {
+	// The parser needs a title word before a bare date, otherwise the date is
+	// swallowed as the title.
+	r := nlp.Parse("x "+text, time.Now(), nil)
+	if !r.Valid {
+		return time.Time{}, false
+	}
+	// Strip the title: the parser sets Start to the requested day at the given
+	// time (or today's midnight when only a date is given), so take the date.
+	return time.Date(r.Start.Year(), r.Start.Month(), r.Start.Day(), 0, 0, 0, 0, r.Start.Location()), true
+}
+
+// occurrenceOn finds the start time of the series occurrence falling on when.
+func occurrenceOn(db *model.DB, ev model.Event, when time.Time) (time.Time, bool) {
+	day := time.Date(when.Year(), when.Month(), when.Day(), 0, 0, 0, 0, when.Location())
+	for _, oc := range db.Occurrences(day, day.AddDate(0, 0, 1)) {
+		if oc.Event.ID == ev.ID {
+			return oc.Start, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func cliBackups() error {

@@ -193,14 +193,19 @@ cal-tui add "holiday all day"
 cal-tui today
 cal-tui tomorrow
 cal-tui next
+cal-tui next 30
 cal-tui search alex
 cal-tui calendars
 cal-tui edit "coffee" "coffee with alex thu 11am @work"
 cal-tui delete dentist
+cal-tui delete "gym on dec 3"
 ```
 
 `edit` and `delete` need a query that matches exactly one event, or an event id
-printed by `search`. Both act on the whole recurring series.
+printed by `search`. By default they act on the whole recurring series. Add
+`on <date>` to `delete` to drop just one occurrence of a series, and pass
+`once` (or `never repeat`) to `edit` to turn a series back into a single event.
+`next [days]` lists the next 5 events within a window (default 90 days).
 
 Commands that write (`add`, `edit`, `delete`, `restore`) need the interactive
 calendar closed. The app holds the data lock while it runs; the command tells

@@ -127,11 +127,47 @@ func TestCLIAddEditDelete(t *testing.T) {
 	if len(db.Events) != 1 || db.Events[0].Start.Hour() != 16 {
 		t.Fatalf("edit did not set 4pm: %+v", db.Events)
 	}
-	if err := cliDelete("dentist"); err != nil {
+	if err := cliDelete("dentist", time.Time{}, false); err != nil {
 		t.Fatal(err)
 	}
 	db, _ = store.Load()
 	if len(db.Events) != 0 {
 		t.Fatalf("events after delete = %d, want 0", len(db.Events))
+	}
+}
+
+func TestCLIDeleteSingleOccurrence(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if err := cliAdd("gym every day 6pm"); err != nil {
+		t.Fatal(err)
+	}
+	db, _ := store.Load()
+	if len(db.Events) != 1 || db.Events[0].Recurrence == model.Once {
+		t.Fatalf("expected one recurring event: %+v", db.Events)
+	}
+	when := time.Now().AddDate(0, 0, 7)
+	if err := cliDelete("gym", when, true); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = store.Load()
+	if len(db.Events) != 1 {
+		t.Fatalf("series removed; want it kept: %d", len(db.Events))
+	}
+	if len(db.Events[0].ExDates) != 1 {
+		t.Fatalf("ExDates = %v, want one excluded day", db.Events[0].ExDates)
+	}
+}
+
+func TestCLIEditClearsRecurrence(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	if err := cliAdd("standup every day 9am"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cliEdit("standup", "standup once 9am"); err != nil {
+		t.Fatal(err)
+	}
+	db, _ := store.Load()
+	if db.Events[0].Recurrence != model.Once {
+		t.Fatalf("recurrence = %q, want once", db.Events[0].Recurrence)
 	}
 }
