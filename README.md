@@ -290,8 +290,9 @@ You can edit `calendar.ics` by hand or copy it between machines. Do it while
 
 ## Config file
 
-`cal-tui config` writes a starter config you can edit (it never overwrites an
-existing one). The file lives at:
+The config file is created automatically the first time `cal-tui` starts, with a
+starter palette you can edit. `cal-tui config` writes (or repairs) it without
+overwriting an existing file. The file lives at:
 
 ```text
 ~/.config/cal-tui/config.json        (or $XDG_CONFIG_HOME/cal-tui/config.json)
@@ -304,6 +305,8 @@ Everything in it is optional. Restart the app after editing.
   "theme": "My Ocean",
   "week_start": 1,
   "default_view": 0,
+  "reminder_minutes": 10,
+  "palette": { "file": "palette.json", "mode": "dark" },
   "themes": [
     {
       "name": "My Ocean",
@@ -319,12 +322,38 @@ Everything in it is optional. Restart the app after editing.
 - `theme` sets the active theme at startup.
 - `week_start`: `0` Monday, `1` Sunday.
 - `default_view`: `0` week, `1` month, `2` agenda.
+- `reminder_minutes`: minutes before an event to notify. `0` disables
+  reminders. Default is `10`.
 - Slot names: `peach`, `blue`, `green`, `red`, `yellow`, `mauve`, `teal`,
   `pink`. A calendar uses a slot color; event colors come from the palette.
 
 Changes you make in the app (theme, week start, view) are saved to
 `state.json`. A value set in `config.json` wins on the next start, so remove a
 config key if you want to keep changing that setting inside the app.
+
+### Theming with matugen
+
+If you use [matugen](https://github.com/InioX/matugen), point `palette` at its
+JSON output (the file you also feed to other matugen templates). cal-tui maps
+the Material You roles to its own palette and registers it as the `Matugen`
+theme. `mode` picks `default`, `dark`, or `light`; omit it to use whichever
+matugen generated.
+
+```json
+{ "palette": { "file": "~/.config/matugen/colors.json", "mode": "dark" } }
+```
+
+Generate the file however you already run matugen, for example:
+
+```bash
+matugen image ~/wallpaper.png --json hex > ~/.config/matugen/colors.json
+```
+
+`file` resolves relative to the config directory, or use an absolute path.
+Leave `theme` unset to follow the palette automatically. Set `"theme": "Matugen"`
+explicitly if you also define other themes. Changing `mode` or the palette file
+and restarting re-themes the whole app.
+
 
 
 

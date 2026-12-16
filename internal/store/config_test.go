@@ -55,6 +55,67 @@ func TestLoadConfigMissingIsFine(t *testing.T) {
 	}
 }
 
+func TestLoadConfigImportsMatugenPalette(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if err := os.MkdirAll(dir+"/cal-tui", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pal := `{
+  "colors": {
+    "background": {"dark": {"color": "#101010"}, "default": {"color": "#101010"}, "light": {"color": "#fafafa"}},
+    "on_background": {"dark": {"color": "#eeeeee"}},
+    "primary": {"dark": {"color": "#aabbcc"}},
+    "on_primary": {"dark": {"color": "#000000"}}
+  },
+  "base16": {
+    "base0d": {"dark": {"color": "#1122ff"}},
+    "base00": {"dark": {"color": "#0a0a0a"}}
+  }
+}`
+	if err := os.WriteFile(dir+"/cal-tui/palette.json", []byte(pal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"palette": {"file": "palette.json", "mode": "dark"}, "reminder_minutes": 0}`
+	if err := os.WriteFile(ConfigPath(), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := &model.DB{}
+	if err := LoadConfig(db); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	th, ok := theme.ByName(MatugenTheme)
+	if !ok {
+		t.Fatal("matugen theme not registered")
+	}
+	if th.Bg != "#101010" || th.Fg != "#eeeeee" || th.Accent != "#aabbcc" {
+		t.Errorf("theme = %+v", th)
+	}
+	if th.Color("blue") != "#aabbcc" || th.Color("teal") != "#aabbcc" {
+		t.Errorf("slot fallback = %v", th.Slots)
+	}
+	if !th.Dark {
+		t.Error("dark mode not inferred")
+	}
+	if db.Settings.Theme != MatugenTheme {
+		t.Errorf("theme setting = %q", db.Settings.Theme)
+	}
+	if db.Settings.ReminderMinutes == nil || *db.Settings.ReminderMinutes != 0 {
+		t.Errorf("reminder minutes = %v, want 0", db.Settings.ReminderMinutes)
+	}
+}
+
+func TestLoadConfigCreatesMissingStarter(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if err := LoadConfig(&model.DB{}); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if _, err := os.Stat(ConfigPath()); err != nil {
+		t.Fatalf("starter config not created: %v", err)
+	}
+}
+
 func TestWriteConfigCreatesStarter(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
