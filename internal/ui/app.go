@@ -490,6 +490,26 @@ func (m Model) quickAddRange(day time.Time, fromMin, toMin int) Model {
 	return m
 }
 
+// scrollBy moves one step in the current view's scroll axis. The week view
+// scrolls hours, month pages months, agenda moves the row selection.
+func (m Model) scrollBy(up bool) Model {
+	dir := 1
+	if up {
+		dir = -1
+	}
+	switch m.view {
+	case 2:
+		m.agendaRow += dir
+		m.clampAgendaRow()
+	case 1:
+		m.cursor = m.shift(dir)
+		m.agendaRow = 0
+	default:
+		m.scrollHour = view.ScrollHourFor(m.scrollHour + dir)
+	}
+	return m
+}
+
 // mainOrigin returns the screen cell where the main pane starts.
 func (m Model) mainOrigin() (int, int) {
 	side, _ := m.layoutWidths()
@@ -502,31 +522,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	if ev.IsWheel() {
 		up := ev.Button == tea.MouseButtonWheelUp
-		switch m.view {
-		case 2:
-			// Agenda: move the selection through its rows.
-			if up {
-				m.agendaRow--
-			} else {
-				m.agendaRow++
-			}
-			m.clampAgendaRow()
-		case 1:
-			// Month: the grid has no scroll axis, so the wheel pages months.
-			if up {
-				m.cursor = m.shift(-1)
-			} else {
-				m.cursor = m.shift(1)
-			}
-			m.agendaRow = 0
-		default:
-			// Week: slide the visible hour window. Periods stay on [ ].
-			if up {
-				m.scrollHour = view.ScrollHourFor(m.scrollHour - 1)
-			} else {
-				m.scrollHour = view.ScrollHourFor(m.scrollHour + 1)
-			}
-		}
+		m = m.scrollBy(up)
 		return m, nil
 	}
 
@@ -774,12 +770,16 @@ func (m Model) rangeEnd(from time.Time) time.Time {
 }
 
 func (m Model) shift(dir int) time.Time {
+	return m.shiftBy(dir, 1)
+}
+
+func (m Model) shiftBy(dir, steps int) time.Time {
 	switch m.view {
 	case 0: // week
-		return m.cursor.AddDate(0, 0, 7*dir)
+		return m.cursor.AddDate(0, 0, 7*dir*steps)
 	case 1: // month
 		loc := m.cursor.Location()
-		target := time.Date(m.cursor.Year(), m.cursor.Month()+time.Month(dir), 1, 0, 0, 0, 0, loc)
+		target := time.Date(m.cursor.Year(), m.cursor.Month()+time.Month(dir*steps), 1, 0, 0, 0, 0, loc)
 		last := target.AddDate(0, 1, -1).Day()
 		day := m.cursor.Day()
 		if day > last {
@@ -787,7 +787,7 @@ func (m Model) shift(dir int) time.Time {
 		}
 		return time.Date(target.Year(), target.Month(), day, 0, 0, 0, 0, loc)
 	default: // agenda
-		return m.cursor.AddDate(0, 0, 14*dir)
+		return m.cursor.AddDate(0, 0, 14*dir*steps)
 	}
 }
 

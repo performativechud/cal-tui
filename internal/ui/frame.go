@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
@@ -113,7 +114,7 @@ func visibleSlice(s string, from, to int) string {
 			i = j
 			continue
 		}
-		r, size := decodeRune(s[i:])
+		r, size := utf8.DecodeRuneInString(s[i:])
 		if col >= from && col < to {
 			b.WriteString(s[i : i+size])
 		}
@@ -121,14 +122,6 @@ func visibleSlice(s string, from, to int) string {
 		i += size
 	}
 	return b.String()
-}
-
-func decodeRune(s string) (rune, int) {
-	for i, r := range s {
-		_ = i
-		return r, len(string(r))
-	}
-	return ' ', 1
 }
 
 // padRight pads s with spaces to display width w (ANSI-aware).

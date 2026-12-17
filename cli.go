@@ -302,6 +302,9 @@ func cliNext(days int) error {
 		}
 		fmt.Printf("%-10s  %-7s  %s\n", oc.Start.Format("Mon Jan 2"), when, cliEventLine(oc))
 	}
+	if len(occs) > n {
+		fmt.Printf("... showing %d of %d in the next %d days\n", n, len(occs), days)
+	}
 	return nil
 }
 
@@ -313,17 +316,17 @@ func findEvents(db *model.DB, query string) []model.Event {
 	if q == "" {
 		return nil
 	}
-	for _, ev := range db.Events {
-		if strings.EqualFold(ev.ID, q) {
-			// ID lookups on an override act on the whole series.
-			if ev.SeriesID != "" {
-				for _, parent := range db.Events {
-					if parent.ID == ev.SeriesID {
-						return []model.Event{parent}
-					}
-				}
+	// An exact id, or a unique id prefix, selects one event; this is what
+	// makes the hint printed by resolveEvent usable.
+	if len(q) >= 6 && strings.HasPrefix(q, "ev_") {
+		var byID []model.Event
+		for _, ev := range db.Events {
+			if strings.HasPrefix(strings.ToLower(ev.ID), q) {
+				byID = append(byID, ev)
 			}
-			return []model.Event{ev}
+		}
+		if len(byID) > 0 {
+			return byID
 		}
 	}
 	var out []model.Event
@@ -369,16 +372,19 @@ func cliSearch(query string) error {
 	}
 	q := strings.ToLower(query)
 	now := time.Now()
+	const limit = 10
 	var hits []model.Occurrence
+	more := false
 	for _, oc := range db.Occurrences(now, now.AddDate(0, 0, 365)) {
 		ev := oc.Event
 		if strings.Contains(strings.ToLower(ev.Title), q) ||
 			strings.Contains(strings.ToLower(ev.Calendar), q) ||
 			strings.Contains(strings.ToLower(ev.Location), q) {
-			hits = append(hits, oc)
-			if len(hits) == 10 {
+			if len(hits) == limit {
+				more = true
 				break
 			}
+			hits = append(hits, oc)
 		}
 	}
 	if len(hits) == 0 {
@@ -387,6 +393,9 @@ func cliSearch(query string) error {
 	}
 	for _, oc := range hits {
 		fmt.Printf("%-10s  %-17s%s  [%s]\n", oc.Start.Format("Mon Jan 2"), cliSlotLabel(oc)+" ", cliEventLine(oc), oc.Event.ID)
+	}
+	if more {
+		fmt.Printf("... showing %d of more matches\n", limit)
 	}
 	return nil
 }
@@ -679,6 +688,9 @@ func cliRemind(args []string) error {
 		body += " · " + next.Event.Location
 	}
 	if err := exec.Command("notify-send", "-a", "cal-tui", next.Event.Title, body).Run(); err != nil {
+		// Mark seen anyway: a broken notifier (no DBus session) must not
+		// retry the same occurrence on every timer tick.
+		_ = store.MarkReminderSeen(key)
 		return err
 	}
 	return store.MarkReminderSeen(key)

@@ -49,10 +49,8 @@ func Month(o Options) string {
 
 	g := MonthLayout(o)
 	gridStart := g.GridStart
-	gridTop := g.GridTop
 	rows := g.Rows
 	rowStart := g.RowStart
-	_ = gridTop
 	for r := 0; r < rows; r++ {
 		y := rowStart(r)
 		rh := rowStart(r+1) - y

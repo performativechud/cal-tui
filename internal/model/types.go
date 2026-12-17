@@ -56,6 +56,11 @@ type Event struct {
 
 	// ExDates are instance starts removed from this series.
 	ExDates []time.Time
+
+	// Raw keeps VEVENT lines cal-tui does not model (ORGANIZER, STATUS,
+	// nested VALARM blocks, X- properties) so an imported event survives
+	// being rewritten. It is emitted verbatim before END:VEVENT.
+	Raw []string
 }
 
 // Occurrence is one materialized instance of an event.

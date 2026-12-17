@@ -12,7 +12,6 @@ import (
 type Block struct {
 	Occ       model.Occurrence
 	Col, Cols int // 0-based column, total columns in the cluster
-	Lane      int // vertical lane for equal-time stacking (unused, kept for API)
 }
 
 // Columns assigns side-by-side slots for timed occurrences on one day.

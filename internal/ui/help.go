@@ -60,6 +60,9 @@ var helpGroups = []helpGroup{
 	}},
 	{"App", []helpRow{
 		{"S", "settings, including reminder lead"},
+		{"c", "manage calendars"},
+		{"I", "import / export .ics"},
+		{"u", "undo last change"},
 		{"notify-send", "desktop reminder before events"},
 		{"?", "toggle this help"},
 		{"esc", "close modal"},

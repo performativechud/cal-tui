@@ -36,6 +36,13 @@ func TestFindEventsByID(t *testing.T) {
 	}
 }
 
+func TestFindEventsByIDPrefix(t *testing.T) {
+	got := findEvents(testDB(), "ev_piz")
+	if len(got) != 1 || got[0].ID != "ev_pizza" {
+		t.Fatalf("id prefix lookup = %v, want ev_pizza", got)
+	}
+}
+
 func TestResolveEventAmbiguous(t *testing.T) {
 	_, err := resolveEvent(testDB(), "dentist")
 	if err == nil || !strings.Contains(err.Error(), "matches 2 events") {

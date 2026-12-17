@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"cal-tui/internal/model"
 )
@@ -322,9 +323,9 @@ func prunePreRestore(dir string, keep int) {
 	}
 }
 
-// ID returns a random event id like "ev_1a2b3c4d".
+// ID returns a random event id like "ev_1a2b3c4d5e6f7a8b".
 func ID() string {
-	var b [4]byte
+	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Sprintf("ev_%08x", time.Now().UnixNano())
 	}
@@ -471,6 +472,9 @@ func renderICS(db *model.DB) string {
 				}
 			}
 		}
+		for _, r := range ev.Raw {
+			writeLine(&b, r)
+		}
 		writeLine(&b, "END:VEVENT")
 	}
 	writeLine(&b, "END:VCALENDAR")
@@ -502,7 +506,12 @@ func icsRule(ev model.Event) string {
 	if ev.RecurCount > 0 {
 		freq += ";COUNT=" + strconv.Itoa(ev.RecurCount)
 	} else if !ev.RecUntil.IsZero() {
-		freq += ";UNTIL=" + icsTime(ev.RecUntil)
+		// DTSTART is UTC (or DATE), so UNTIL must be UTC too.
+		if ev.AllDay {
+			freq += ";UNTIL=" + icsTime(ev.RecUntil)
+		} else {
+			freq += ";UNTIL=" + icsUTC(ev.RecUntil)
+		}
 	}
 	return freq
 }
@@ -517,6 +526,7 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 	// Unfold continuation lines (leading space or tab).
 	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(text))
+	sc.Buffer(make([]byte, 64*1024), 4<<20) // default cap truncates long lines
 	for sc.Scan() {
 		line := strings.TrimSuffix(sc.Text(), "\r")
 		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') && len(lines) > 0 {
@@ -525,24 +535,31 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 		}
 		lines = append(lines, line)
 	}
+	if err := sc.Err(); err != nil {
+		return nil, nil, 0
+	}
 
 	var events []model.Event
 	var cals []model.Calendar
 	var cur *model.Event
+	var raw []string
 	inEvent := false
 	unsupported := false
+	cancelled := false
 	skipped := 0
 
 	for _, line := range lines {
 		switch {
 		case line == "BEGIN:VEVENT":
 			cur = &model.Event{}
+			raw = nil
 			inEvent = true
 			unsupported = false
+			cancelled = false
 			continue
 		case line == "END:VEVENT":
 			if cur != nil {
-				if cur.Start.IsZero() || unsupported {
+				if cur.Start.IsZero() || unsupported || cancelled {
 					skipped++
 					cur = nil
 					inEvent = false
@@ -561,6 +578,7 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 						cur.End = cur.Start.Add(45 * time.Minute)
 					}
 				}
+				cur.Raw = raw
 				events = append(events, *cur)
 			}
 			cur = nil
@@ -627,6 +645,12 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 				cur.AllDay = val == "1" || strings.EqualFold(val, "true")
 			case "X-CAL-TUI-SERIES":
 				cur.SeriesID = unescapeText(val)
+			case "STATUS":
+				cancelled = strings.EqualFold(strings.TrimSpace(val), "CANCELLED")
+			default:
+				// Keep properties cal-tui does not model so a rewrite of an
+				// imported event does not drop them.
+				raw = append(raw, line)
 			}
 			continue
 		}
@@ -834,6 +858,9 @@ func parseICSDate(s, tzid string) (time.Time, bool) {
 	}
 	loc := time.Local
 	if !utc && tzid != "" {
+		// shortcut: unknown or non-IANA TZIDs (e.g. "Eastern Standard Time")
+		// fall back to the local zone silently. Add a TZID alias table when a
+		// real import shows shifted times.
 		if l, err := time.LoadLocation(tzid); err == nil {
 			loc = l
 		}
@@ -886,7 +913,18 @@ func boolFlag(b bool) string {
 	return "0"
 }
 
+// writeLine writes one content line, folded at 75 octets per RFC 5545.
+// Continuation lines start with a space.
 func writeLine(b *strings.Builder, s string) {
+	for len(s) > 75 {
+		cut := 75
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		b.WriteString(s[:cut])
+		b.WriteString("\r\n ")
+		s = s[cut:]
+	}
 	b.WriteString(s)
 	b.WriteString("\r\n")
 }
