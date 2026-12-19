@@ -170,6 +170,11 @@ Recurring events show a `↻` marker. Open one and:
 | `Esc` | Close a dialog |
 | `q` | Quit |
 
+`/` searches event titles, calendars, and locations. Recurring events show
+their next occurrence even when the series started years ago. An ended series
+still appears, sorted last as `no upcoming occurrence`; pressing `Enter` shows
+that message instead of jumping.
+
 ### Mouse
 
 - Click a day, a calendar in the sidebar, or an upcoming event
@@ -228,7 +233,8 @@ alias caln='cal-tui next'
 
 While the app is open, `cal-tui` sends a desktop notification before timed
 events (Linux `notify-send`). Set the lead time in `S`: off, 5, 10, 15, or 30
-minutes.
+minutes. You can also set `reminder_minutes` in `config.json`; the
+`cal-tui remind` timer uses that setting too.
 
 To get reminders while the app is closed, install the timer once:
 
@@ -248,13 +254,17 @@ line. Remove it with `cal-tui remind --uninstall`.
 `~/.local/share/cal-tui/backups/`.
 
 ```bash
-cal-tui backups                  # list snapshots
-cal-tui restore                  # restore the latest
+cal-tui backups                  # list snapshots, newest first
+cal-tui restore                  # restore the latest daily snapshot
 cal-tui restore calendar-2026-12-01.ics
+cal-tui restore pre-restore-20261201-120000.ics
 ```
 
-Restoring saves the current calendar first as `pre-restore-<timestamp>.ics`, so
-the restore itself can be undone.
+`cal-tui backups` lists daily snapshots and `pre-restore-*` copies. `restore`
+with no name picks the newest daily snapshot, falling back to a pre-restore copy
+if none exist. Restoring saves the current calendar first as
+`pre-restore-<timestamp>.ics`, so the restore itself can be undone by restoring
+that file.
 
 ---
 
@@ -270,6 +280,11 @@ Imported `.ics` files work with Google Calendar, Apple Calendar, Fastmail, and
 anything else that speaks iCalendar. Time zones are converted to your local
 clock; exports use UTC so other apps read them correctly.
 
+Imported events keep properties cal-tui does not edit, so a round trip through
+cal-tui does not drop them. Attendee lines keep their `CN`, `PARTSTAT`, and
+other parameters, and a non-cancelled `STATUS` survives. Removing a guest in
+the app removes that attendee from the exported file.
+
 ---
 
 ## Where your data lives
@@ -277,7 +292,7 @@ clock; exports use UTC so other apps read them correctly.
 ```text
 ~/.local/share/cal-tui/calendar.ics   events and calendars (plain iCalendar)
 ~/.local/share/cal-tui/state.json     theme, visible calendars, week start, default view
-~/.local/share/cal-tui/backups/       daily snapshots
+~/.local/share/cal-tui/backups/       daily snapshots and pre-restore copies
 ```
 
 If `XDG_DATA_HOME` is set, the files live under that directory instead. Nothing
@@ -291,8 +306,9 @@ You can edit `calendar.ics` by hand or copy it between machines. Do it while
 ## Config file
 
 The config file is created automatically the first time `cal-tui` starts, with a
-starter palette you can edit. `cal-tui config` writes (or repairs) it without
-overwriting an existing file. The file lives at:
+starter palette you can edit. `cal-tui config` creates it if missing. A valid
+existing file is left untouched; a broken one is renamed to `config.json.bak`
+and a fresh starter is written. The file lives at:
 
 ```text
 ~/.config/cal-tui/config.json        (or $XDG_CONFIG_HOME/cal-tui/config.json)
@@ -329,7 +345,8 @@ Everything in it is optional. Restart the app after editing.
 
 Changes you make in the app (theme, week start, view) are saved to
 `state.json`. A value set in `config.json` wins on the next start, so remove a
-config key if you want to keep changing that setting inside the app.
+config key if you want to keep changing that setting inside the app. The
+starter file leaves `theme` unset, so theme changes made with `T` persist.
 
 ### Theming with matugen
 
@@ -349,7 +366,8 @@ Generate the file however you already run matugen, for example:
 matugen image ~/wallpaper.png --json hex > ~/.config/matugen/colors.json
 ```
 
-`file` resolves relative to the config directory, or use an absolute path.
+`file` resolves relative to the config directory, or use an absolute path or
+`~/...`.
 Leave `theme` unset to follow the palette automatically. Set `"theme": "Matugen"`
 explicitly if you also define other themes. Changing `mode` or the palette file
 and restarting re-themes the whole app.
