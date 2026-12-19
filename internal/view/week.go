@@ -22,7 +22,6 @@ type Options struct {
 	Events []model.Occurrence
 	Cals   []model.Calendar
 	Theme  theme.Theme
-	Hint   string
 
 	// Drag-selection overlay for the week view.
 	Selecting bool

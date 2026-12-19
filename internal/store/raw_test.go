@@ -75,3 +75,53 @@ func TestTimedRecurrenceUntilRoundTripsAsUTC(t *testing.T) {
 		t.Fatalf("RecUntil = %s, want %s", evs[0].RecUntil, until)
 	}
 }
+
+func TestAttendeeParamsAndStatusSurviveRewrite(t *testing.T) {
+	src := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:g1\r\n" +
+		"DTSTART:20260605T090000Z\r\nDTEND:20260605T100000Z\r\n" +
+		"SUMMARY:Review\r\nSTATUS:CONFIRMED\r\n" +
+		"ATTENDEE;CN=Alex;PARTSTAT=ACCEPTED:mailto:alex@example.com\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	evs, _ := parseICS(src)
+	evs[0].Calendar = "Personal"
+	out := renderICS(&model.DB{Events: evs})
+	for _, want := range []string{
+		"ATTENDEE;CN=Alex;PARTSTAT=ACCEPTED:mailto:alex@example.com",
+		"STATUS:CONFIRMED",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rewrite lost %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "ATTENDEE") != 1 {
+		t.Errorf("attendee duplicated:\n%s", out)
+	}
+}
+
+func TestRemovedGuestDropsRawAttendee(t *testing.T) {
+	src := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:g1\r\n" +
+		"DTSTART:20260605T090000Z\r\nSUMMARY:Review\r\n" +
+		"ATTENDEE;CN=Alex:mailto:alex@example.com\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	evs, _ := parseICS(src)
+	evs[0].Calendar = "Personal"
+	evs[0].Guests = nil // user removed the guest in the TUI
+	out := renderICS(&model.DB{Events: evs})
+	if strings.Contains(out, "ATTENDEE") {
+		t.Errorf("removed guest still emitted:\n%s", out)
+	}
+}
+
+func TestNotesWithSpacesAreNotGuests(t *testing.T) {
+	src := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:g1\r\n" +
+		"DTSTART:20260605T090000Z\r\nSUMMARY:Review\r\n" +
+		"DESCRIPTION:a@example.com, b@example.com\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	evs, _ := parseICS(src)
+	if len(evs[0].Guests) != 0 {
+		t.Errorf("prose note became guests: %v", evs[0].Guests)
+	}
+	if evs[0].Notes != "a@example.com, b@example.com" {
+		t.Errorf("notes = %q", evs[0].Notes)
+	}
+}

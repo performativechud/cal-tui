@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -138,5 +139,67 @@ func TestWriteConfigCreatesStarter(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if string(data) != "{}" {
 		t.Error("WriteConfig overwrote an existing config")
+	}
+}
+
+func TestStarterConfigDoesNotPinTheme(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	db := &model.DB{}
+	db.Settings.Theme = "Dracula"
+	if err := LoadConfig(db); err != nil {
+		t.Fatal(err)
+	}
+	db.Settings.Theme = "Matugen"
+	if err := LoadConfig(db); err != nil {
+		t.Fatal(err)
+	}
+	if db.Settings.Theme != "Matugen" {
+		t.Errorf("starter config pinned theme: got %q after restart", db.Settings.Theme)
+	}
+}
+
+func TestLoadConfigExpandsTildePalettePath(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", home)
+	pal := `{"colors": {"background": {"dark": {"color": "#101010"}}, "on_background": {"dark": {"color": "#eeeeee"}}}}`
+	if err := os.WriteFile(home+"/palette.json", []byte(pal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir+"/cal-tui", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"palette": {"file": "~/palette.json", "mode": "dark"}}`
+	if err := os.WriteFile(ConfigPath(), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadConfig(&model.DB{}); err != nil {
+		t.Fatalf("LoadConfig with ~ path: %v", err)
+	}
+}
+
+func TestWriteConfigRepairsBrokenFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if err := os.MkdirAll(dir+"/cal-tui", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ConfigPath(), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteConfig(&model.DB{}); err != nil {
+		t.Fatalf("WriteConfig: %v", err)
+	}
+	data, err := os.ReadFile(ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(data) {
+		t.Errorf("config still invalid: %s", data)
+	}
+	if _, err := os.Stat(ConfigPath() + ".bak"); err != nil {
+		t.Errorf("broken config not backed up: %v", err)
 	}
 }

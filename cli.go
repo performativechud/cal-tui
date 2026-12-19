@@ -456,9 +456,7 @@ func cliEdit(query, text string) error {
 		ev.Recurrence = r.Recurrence
 		ev.RecurInterval = r.RecurInterval
 		ev.RecurCount = r.RecurCount
-		if !r.RecurUntil.IsZero() {
-			ev.RecUntil = r.RecurUntil
-		}
+		ev.RecUntil = r.RecurUntil
 	} else if hasWord(r.Matched, "once") || hasWord(r.Matched, "never") {
 		// "once" / "never repeat" clears the series on edit.
 		ev.Recurrence = model.Once
@@ -562,7 +560,9 @@ func parseDeleteDate(text string) (time.Time, bool) {
 	// The parser needs a title word before a bare date, otherwise the date is
 	// swallowed as the title.
 	r := nlp.Parse("x "+text, time.Now(), nil)
-	if !r.Valid {
+	// Reject anything the parser did not fully consume as a date: a leftover
+	// title word means the phrase was part of the event name, not a date.
+	if !r.Valid || r.Title != "x" {
 		return time.Time{}, false
 	}
 	// Strip the title: the parser sets Start to the requested day at the given
@@ -662,6 +662,9 @@ func cliRemind(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := store.LoadConfig(db); err != nil {
+		fmt.Fprintf(os.Stderr, "cal-tui: config ignored: %v\n", err)
+	}
 	lead := db.Settings.ReminderLead()
 	if lead <= 0 {
 		return nil
@@ -683,7 +686,7 @@ func cliRemind(args []string) error {
 	if store.ReminderSeen(key) {
 		return nil
 	}
-	body := "Starts in " + untilLabel(next.Start) + " · " + next.Start.Format("3:04pm")
+	body := "Starts in " + model.UntilLabel(next.Start.Sub(time.Now())) + " · " + next.Start.Format("3:04pm")
 	if next.Event.Location != "" {
 		body += " · " + next.Event.Location
 	}
@@ -780,26 +783,4 @@ func uninstallReminderTimer() error {
 
 func startOfDay(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
-}
-
-func untilLabel(t time.Time) string {
-	d := t.Sub(time.Now())
-	if d < time.Minute {
-		return "now"
-	}
-	mins := int(d.Minutes())
-	days := mins / (60 * 24)
-	hours := (mins % (60 * 24)) / 60
-	m := mins % 60
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd %dh", days, hours)
-	case hours > 0:
-		if m == 0 {
-			return fmt.Sprintf("%dh", hours)
-		}
-		return fmt.Sprintf("%dh %dm", hours, m)
-	default:
-		return fmt.Sprintf("%dm", m)
-	}
 }

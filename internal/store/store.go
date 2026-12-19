@@ -184,6 +184,8 @@ func backupsDir() string { return filepath.Join(filepath.Dir(Path()), "backups")
 // backupPrefix marks daily snapshots so pruning never touches pre-restore files.
 const backupPrefix = "calendar-"
 
+const preRestorePrefix = "pre-restore-"
+
 const backupsKept = 7
 
 // snapshotDaily copies the current calendar to backups/calendar-YYYY-MM-DD.ics
@@ -231,7 +233,7 @@ func pruneBackups(dir string, keep int) {
 	}
 }
 
-// Backups lists daily snapshots, newest first.
+// Backups lists daily snapshots and pre-restore copies, newest first.
 func Backups() ([]string, error) {
 	entries, err := os.ReadDir(backupsDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -240,18 +242,40 @@ func Backups() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	type backup struct {
+		name string
+		mod  time.Time
+	}
+	var list []backup
 	for _, e := range entries {
 		n := e.Name()
-		if !e.IsDir() && strings.HasPrefix(n, backupPrefix) && strings.HasSuffix(n, ".ics") {
-			names = append(names, n)
+		if e.IsDir() || !strings.HasSuffix(n, ".ics") {
+			continue
 		}
+		if !strings.HasPrefix(n, backupPrefix) && !strings.HasPrefix(n, preRestorePrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		list = append(list, backup{n, info.ModTime()})
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	sort.SliceStable(list, func(i, j int) bool {
+		if !list[i].mod.Equal(list[j].mod) {
+			return list[i].mod.After(list[j].mod)
+		}
+		return list[i].name > list[j].name
+	})
+	names := make([]string, len(list))
+	for i, b := range list {
+		names[i] = b.name
+	}
 	return names, nil
 }
 
 // RestoreBackup replaces the live calendar with a snapshot name (or "latest").
+// "latest" picks the newest daily snapshot, falling back to a pre-restore copy.
 // The current file is saved first as pre-restore-<timestamp>.ics.
 func RestoreBackup(name string) error {
 	if name == "latest" {
@@ -263,8 +287,15 @@ func RestoreBackup(name string) error {
 			return errors.New("no backups yet")
 		}
 		name = names[0]
+		for _, n := range names {
+			if strings.HasPrefix(n, backupPrefix) {
+				name = n
+				break
+			}
+		}
 	}
-	if strings.ContainsAny(name, `/\`) || !strings.HasPrefix(name, backupPrefix) || !strings.HasSuffix(name, ".ics") {
+	if strings.ContainsAny(name, `/\`) || !strings.HasSuffix(name, ".ics") ||
+		(!strings.HasPrefix(name, backupPrefix) && !strings.HasPrefix(name, preRestorePrefix)) {
 		return fmt.Errorf("not a backup name: %q", name)
 	}
 	dir := backupsDir()
@@ -273,7 +304,6 @@ func RestoreBackup(name string) error {
 	if err != nil {
 		return err
 	}
-	const preRestorePrefix = "pre-restore-"
 	if cur, err := os.ReadFile(Path()); err == nil {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -444,10 +474,25 @@ func renderICS(db *model.DB) string {
 		}
 		writeLine(&b, "X-CAL-TUI-CALENDAR:"+escapeText(ev.Calendar))
 		writeLine(&b, "X-CAL-TUI-ALLDAY:"+boolFlag(ev.AllDay))
-		if len(ev.Guests) > 0 {
-			for _, g := range ev.Guests {
-				writeLine(&b, "ATTENDEE:mailto:"+escapeText(g))
+		// Imported ATTENDEE lines keep their parameters. Emit the generated
+		// line only for guests the raw lines do not already cover.
+		guests := make(map[string]bool, len(ev.Guests))
+		for _, g := range ev.Guests {
+			guests[strings.ToLower(g)] = true
+		}
+		rawGuests := make(map[string]bool)
+		for _, r := range ev.Raw {
+			if k, _, val, ok := splitProp(r); ok && k == "ATTENDEE" {
+				if addr := attendeeAddress(unescapeText(val)); addr != "" && guests[strings.ToLower(addr)] {
+					rawGuests[strings.ToLower(addr)] = true
+				}
 			}
+		}
+		for _, g := range ev.Guests {
+			if rawGuests[strings.ToLower(g)] {
+				continue
+			}
+			writeLine(&b, "ATTENDEE:mailto:"+escapeText(g))
 		}
 		if ev.Notes != "" {
 			writeLine(&b, "DESCRIPTION:"+escapeText(ev.Notes))
@@ -473,6 +518,12 @@ func renderICS(db *model.DB) string {
 			}
 		}
 		for _, r := range ev.Raw {
+			// Drop an imported attendee the user removed from the guest list.
+			if k, _, val, ok := splitProp(r); ok && k == "ATTENDEE" {
+				if addr := attendeeAddress(unescapeText(val)); addr != "" && !guests[strings.ToLower(addr)] {
+					continue
+				}
+			}
 			writeLine(&b, r)
 		}
 		writeLine(&b, "END:VEVENT")
@@ -607,6 +658,9 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 					}
 				}
 			case "ATTENDEE":
+				// Keep the original line so CN/PARTSTAT survive a rewrite;
+				// renderICS filters it against the live guest list.
+				raw = append(raw, line)
 				if v := attendeeAddress(unescapeText(val)); v != "" {
 					cur.Guests = append(cur.Guests, v)
 				}
@@ -647,6 +701,9 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 				cur.SeriesID = unescapeText(val)
 			case "STATUS":
 				cancelled = strings.EqualFold(strings.TrimSpace(val), "CANCELLED")
+				if !cancelled {
+					raw = append(raw, line)
+				}
 			default:
 				// Keep properties cal-tui does not model so a rewrite of an
 				// imported event does not drop them.
@@ -709,6 +766,11 @@ func attendeeAddress(v string) string {
 // looksLikeGuestList keeps old cal-tui guest data readable after guests moved
 // from DESCRIPTION to ATTENDEE.
 func looksLikeGuestList(s string) bool {
+	// Old cal-tui wrote a bare comma-separated address list with no spaces;
+	// a note containing spaces is prose, not guests.
+	if strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
 	parts := strings.Split(s, ",")
 	if len(parts) == 0 {
 		return false

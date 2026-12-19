@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -73,6 +72,9 @@ type Model struct {
 	dragDay   time.Time
 	dragStart int
 	dragEnd   int
+	// dragEvents snapshots the visible occurrences when a drag starts so
+	// mouse motion does not re-expand the whole calendar per cell.
+	dragEvents []model.Occurrence
 
 	// month drag selects a span of whole days.
 	monthDragging  bool
@@ -159,7 +161,7 @@ func (m *Model) maybeNotify() tea.Cmd {
 	}
 	m.notified[key] = true
 
-	body := "Starts in " + untilLabel(next.Start.Sub(m.now)) + " · " + clockLabelLocal(next.Start)
+	body := "Starts in " + model.UntilLabel(next.Start.Sub(m.now)) + " · " + clockLabelLocal(next.Start)
 	if next.Event.Location != "" {
 		body += " · " + next.Event.Location
 	}
@@ -559,6 +561,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if ev.Action == tea.MouseActionRelease {
+		m.dragEvents = nil
 		if m.monthDragging {
 			m.monthDragging = false
 			if m.monthDragMoved {
@@ -607,6 +610,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	m.monthDragging = false
 	m.monthDragMoved = false
 	m.monthDragStart = time.Time{}
+	m.dragEvents = nil
 
 	switch hit.Kind {
 	case view.HitMiniDay:
@@ -635,6 +639,8 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.dragDay = hit.Day
 		m.dragStart = hit.Minute
 		m.dragEnd = hit.Minute + 15
+		from, _ := m.rangeForView()
+		m.dragEvents = m.db.Occurrences(from, m.rangeEnd(from))
 	case view.HitWeekAllDay:
 		m.cursor = startOfDay(hit.Day)
 		if double {
@@ -658,6 +664,8 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.monthDragging = true
 		m.monthDragStart = startOfDay(hit.Day)
 		m.monthDragEnd = m.monthDragStart
+		from, _ := m.rangeForView()
+		m.dragEvents = m.db.Occurrences(from, m.rangeEnd(from))
 	case view.HitMonthEvent:
 		if double {
 			m.cursor = startOfDay(hit.Day)
@@ -666,6 +674,8 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.monthDragging = true
 		m.monthDragStart = startOfDay(hit.Day)
 		m.monthDragEnd = m.monthDragStart
+		from, _ := m.rangeForView()
+		m.dragEvents = m.db.Occurrences(from, m.rangeEnd(from))
 	case view.HitMonthMore:
 		m.cursor = startOfDay(hit.Day)
 		m.view = 2
@@ -708,7 +718,11 @@ func (m Model) hitAt(x, y int) view.Hit {
 		return view.Hit{}
 	}
 	mx, my := x-cx, y-cy
-	opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
+	if (m.dragging || m.monthDragging) && m.dragEvents != nil {
+		opts.Events = m.dragEvents
+	} else {
+		opts.Events = m.db.Occurrences(from, m.rangeEnd(from))
+	}
 	switch m.view {
 	case 1:
 		opts.From = m.monthGridStart(m.cursor)
@@ -955,9 +969,13 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.search, cmd = m.search.Update(msg)
 		if isKey && key.String() == "enter" {
 			if hit, ok := m.search.Selected(); ok {
-				m.cursor = startOfDay(hit.Start)
-				m.view = 2
-				m.toast = "Jumped to \"" + hit.Event.Title + "\""
+				if hit.Start.IsZero() {
+					m.toast = "\"" + hit.Event.Title + "\" has no upcoming occurrence"
+				} else {
+					m.cursor = startOfDay(hit.Start)
+					m.view = 2
+					m.toast = "Jumped to \"" + hit.Event.Title + "\""
+				}
 				m.toastSeen = time.Now()
 			}
 			m.modal = modalNone
@@ -1134,6 +1152,7 @@ func (m Model) saveQuickAdd() Model {
 		ev.SeriesID = orig.SeriesID
 		ev.RecurrenceID = orig.RecurrenceID
 		ev.ExDates = append([]time.Time(nil), orig.ExDates...)
+		ev.Raw = append([]string(nil), orig.Raw...)
 
 		// The composer can name one day but not a span. Keep a multi-day
 		// all-day event's span when the edit leaves the date range implicit.
@@ -1524,6 +1543,7 @@ func cloneEvents(evs []model.Event) []model.Event {
 		out[i] = ev
 		out[i].Guests = append([]string(nil), ev.Guests...)
 		out[i].ExDates = append([]time.Time(nil), ev.ExDates...)
+		out[i].Raw = append([]string(nil), ev.Raw...)
 	}
 	return out
 }
@@ -1545,7 +1565,7 @@ func (m Model) statusLeft() string {
 		if o.End.After(m.now) || o.AllDay {
 			next = o.Event.Title
 			if !o.AllDay && o.Start.After(m.now) {
-				next += " in " + untilLabel(o.Start.Sub(m.now))
+				next += " in " + model.UntilLabel(o.Start.Sub(m.now))
 			}
 			break
 		}
@@ -1555,28 +1575,6 @@ func (m Model) statusLeft() string {
 		s += " · next: " + next
 	}
 	return s
-}
-
-// untilLabel renders a positive duration as "8h 40m", "3d 2h" or "12m".
-func untilLabel(d time.Duration) string {
-	if d < time.Minute {
-		return "now"
-	}
-	mins := int(d.Minutes())
-	days := mins / (60 * 24)
-	hours := (mins % (60 * 24)) / 60
-	m := mins % 60
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd %dh", days, hours)
-	case hours > 0:
-		if m == 0 {
-			return fmt.Sprintf("%dh", hours)
-		}
-		return fmt.Sprintf("%dh %dm", hours, m)
-	default:
-		return fmt.Sprintf("%dm", m)
-	}
 }
 
 func (m Model) statusRight() string {

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -54,6 +53,10 @@ func (m ICSModal) Update(msg tea.Msg) (ICSModal, tea.Cmd) {
 		if m.export && strings.TrimSpace(m.in.Value()) == "" {
 			m.in.SetValue("calendar-export.ics")
 		}
+		// Import has no "All calendars" row; clamp the export-only selection.
+		if !m.export && len(m.db.Calendars) > 0 && m.calCur >= len(m.db.Calendars) {
+			m.calCur = len(m.db.Calendars) - 1
+		}
 		return m, nil
 	case "up":
 		if m.calCur > 0 {
@@ -70,7 +73,7 @@ func (m ICSModal) Update(msg tea.Msg) (ICSModal, tea.Cmd) {
 		}
 		return m, nil
 	case "enter":
-		path := expandHome(strings.TrimSpace(m.in.Value()))
+		path := store.ExpandHome(strings.TrimSpace(m.in.Value()))
 		if path == "" {
 			m.err = "Enter a file path"
 			return m, nil
@@ -164,13 +167,4 @@ func (m ICSModal) View(th theme.Theme, w, h int) string {
 	}
 	b.WriteString("\n" + mutedSt.Render("tab switch mode · ↑/↓ calendar · enter run · esc close"))
 	return b.String()
-}
-
-func expandHome(p string) string {
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
 }

@@ -103,3 +103,52 @@ func findEvent(m Model, id string) model.Event {
 	}
 	return model.Event{}
 }
+
+// TestEditKeepsRawImportedLines guards a TUI edit from stripping properties
+// preserved by the store.
+func TestEditKeepsRawImportedLines(t *testing.T) {
+	m := newTestModel(t)
+	ev := model.Event{
+		ID: "ev_invite", Title: "Review", Calendar: "Work",
+		Start: time.Date(2026, 12, 7, 11, 0, 0, 0, time.Local),
+		End:   time.Date(2026, 12, 7, 11, 30, 0, 0, time.Local),
+		Raw:   []string{"ORGANIZER:mailto:boss@example.com", "STATUS:CONFIRMED"},
+	}
+	m.db.Events = append(m.db.Events, ev)
+	m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
+	m.modal = modalQuickAdd
+	m = m.saveQuickAdd()
+	if got := findEvent(m, ev.ID); len(got.Raw) != len(ev.Raw) {
+		t.Errorf("Raw after edit = %v, want %v", got.Raw, ev.Raw)
+	}
+}
+
+// TestSearchFindsOldYearlySeries guards the 5-year expansion cap.
+func TestSearchFindsOldYearlySeries(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.Local)
+	ev := model.Event{
+		ID: "ev_annual", Title: "Anniversary", Calendar: "Personal",
+		Start:      time.Date(2019, 6, 1, 9, 0, 0, 0, time.Local),
+		End:        time.Date(2019, 6, 1, 10, 0, 0, 0, time.Local),
+		Recurrence: model.Yearly,
+	}
+	start := nextOccurrenceStart(ev, now)
+	if start.Year() != 2030 {
+		t.Errorf("next start = %s, want 2030", start)
+	}
+	if z := nextOccurrenceStart(model.Event{Recurrence: model.Daily, Start: time.Date(2019, 1, 1, 9, 0, 0, 0, time.Local), End: time.Date(2019, 1, 1, 10, 0, 0, 0, time.Local), RecurCount: 3}, now); !z.IsZero() {
+		t.Errorf("ended series start = %s, want zero", z)
+	}
+}
+
+// TestICSModalTabClampsExportSelection guards importing into the wrong calendar.
+func TestICSModalTabClampsExportSelection(t *testing.T) {
+	m := newTestModel(t)
+	ic := NewICSModal(m.db)
+	ic.export = true
+	ic.calCur = len(m.db.Calendars) // "All calendars" row
+	ic, _ = ic.Update(key("tab"))
+	if ic.calCur >= len(m.db.Calendars) {
+		t.Errorf("calCur = %d after switching to import, want < %d", ic.calCur, len(m.db.Calendars))
+	}
+}

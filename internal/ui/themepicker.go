@@ -226,6 +226,3 @@ func ansiPad(s string, n int) string {
 	}
 	return s
 }
-
-// ansiPlain strips ANSI sequences.
-func ansiPlain(s string) string { return ansi.Strip(s) }

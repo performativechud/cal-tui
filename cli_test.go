@@ -178,3 +178,38 @@ func TestCLIEditClearsRecurrence(t *testing.T) {
 		t.Fatalf("recurrence = %q, want once", db.Events[0].Recurrence)
 	}
 }
+
+func TestParseDeleteDateRejectsTitleWords(t *testing.T) {
+	if _, ok := parseDeleteDate("vacation"); ok {
+		t.Error("bare title parsed as a date")
+	}
+	if _, ok := parseDeleteDate("friday meeting"); ok {
+		t.Error("title words accepted as a date")
+	}
+	if _, ok := parseDeleteDate("dec 3"); !ok {
+		t.Error("explicit date rejected")
+	}
+}
+
+func TestCLIEditResetsStaleRecurUntil(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	db := &model.DB{
+		Calendars: []model.Calendar{{Name: "Personal", Slot: "peach", Visible: true}},
+		Events: []model.Event{{
+			ID: "ev_gym", Title: "Gym", Calendar: "Personal",
+			Start: time.Now().Add(time.Hour), End: time.Now().Add(2 * time.Hour),
+			Recurrence: model.Weekly,
+			RecUntil:   time.Now().AddDate(1, 0, 0),
+		}},
+	}
+	if err := store.Save(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := cliEdit("gym", "gym every day 6pm"); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = store.Load()
+	if !db.Events[0].RecUntil.IsZero() {
+		t.Errorf("RecUntil = %s after switching recurrence, want zero", db.Events[0].RecUntil)
+	}
+}

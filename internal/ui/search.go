@@ -55,9 +55,7 @@ func NewSearch(db *model.DB, now time.Time) Search {
 			}
 			start := ev.Start
 			if ev.Recurrence != model.Once {
-				if occs := model.ExpandEvent(ev, now, now.AddDate(5, 0, 0)); len(occs) > 0 {
-					start = occs[0].Start
-				}
+				start = nextOccurrenceStart(ev, now)
 			}
 			s.all = append(s.all, SearchHit{Event: ev, Start: start})
 		}
@@ -65,6 +63,25 @@ func NewSearch(db *model.DB, now time.Time) Search {
 	}
 	s.refilter()
 	return s
+}
+
+// nextOccurrenceStart returns the first occurrence at or after now, or zero
+// time when the series has ended. The window widens so yearly series are
+// found without expanding decades of daily occurrences.
+func nextOccurrenceStart(ev model.Event, now time.Time) time.Time {
+	for _, end := range []time.Time{
+		now.AddDate(0, 0, 2),
+		now.AddDate(0, 0, 14),
+		now.AddDate(0, 2, 0),
+		now.AddDate(2, 0, 0),
+		now.AddDate(10, 0, 0),
+		now.AddDate(50, 0, 0),
+	} {
+		if occs := model.ExpandEvent(ev, now, end); len(occs) > 0 {
+			return occs[0].Start
+		}
+	}
+	return time.Time{}
 }
 
 // refilter recomputes Results from Query.
@@ -83,7 +100,13 @@ func (s *Search) refilter() {
 		}
 		out = append(out, hit)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
+	sort.SliceStable(out, func(i, j int) bool {
+		// Ended series show last so a real upcoming event stays on top.
+		if out[i].Start.IsZero() != out[j].Start.IsZero() {
+			return out[j].Start.IsZero()
+		}
+		return out[i].Start.Before(out[j].Start)
+	})
 	s.Results = out
 	if s.Sel >= len(s.Results) {
 		s.Sel = len(s.Results) - 1
@@ -176,6 +199,9 @@ func (s Search) View(t theme.Theme, w, h int) string {
 
 // evWhen formats a search hit's occurrence start.
 func evWhen(hit SearchHit) string {
+	if hit.Start.IsZero() {
+		return "no upcoming occurrence"
+	}
 	if hit.Event.AllDay {
 		return hit.Start.Format("Mon Jan 2") + ", all day"
 	}

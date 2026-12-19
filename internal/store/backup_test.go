@@ -88,3 +88,33 @@ func TestPruneBackupsKeepsNewest(t *testing.T) {
 		t.Error("pruned snapshot still exists")
 	}
 }
+
+func TestBackupsListAndRestorePreRestore(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	db := &model.DB{Calendars: []model.Calendar{{Name: "Personal", Slot: "peach", Visible: true}}}
+	if err := Save(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreBackup("latest"); err != nil {
+		t.Fatal(err)
+	}
+	names, err := Backups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pre string
+	for _, n := range names {
+		if len(n) > len(preRestorePrefix) && n[:len(preRestorePrefix)] == preRestorePrefix {
+			pre = n
+		}
+	}
+	if pre == "" {
+		t.Fatalf("pre-restore copy not listed: %v", names)
+	}
+	if err := RestoreBackup(pre); err != nil {
+		t.Errorf("restoring pre-restore copy: %v", err)
+	}
+}

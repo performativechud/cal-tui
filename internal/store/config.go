@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"cal-tui/internal/model"
 	"cal-tui/internal/theme"
@@ -107,10 +108,20 @@ type matugenColor map[string]struct {
 	Color string `json:"color"`
 }
 
+// ExpandHome turns a leading "~/" into the user's home directory.
+func ExpandHome(path string) string {
+	if strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
 // loadPalette reads a matugen JSON file and maps its roles to a theme.
 // Relative paths resolve against the config file directory.
 func loadPalette(p *filePalette) (theme.Theme, error) {
-	path := p.File
+	path := ExpandHome(p.File)
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(filepath.Dir(ConfigPath()), path)
 	}
@@ -283,8 +294,16 @@ func hexVal(c byte) (int, bool) {
 // existing file.
 func WriteConfig(db *model.DB) (string, error) {
 	path := ConfigPath()
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
+	// Keep a valid existing config; a broken one is moved aside so a fresh
+	// starter can repair it. The .bak file stays for the user to recover.
+	if data, err := os.ReadFile(path); err == nil {
+		var cf configFile
+		if json.Unmarshal(data, &cf) == nil {
+			return path, nil
+		}
+		if err := os.Rename(path, path+".bak"); err != nil {
+			return path, err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return path, err
@@ -297,8 +316,9 @@ func WriteConfig(db *model.DB) (string, error) {
 	for _, s := range theme.SlotOrder {
 		slots[string(s)] = th.Color(string(s))
 	}
+	// No Theme here: a starter file must not pin the theme, or in-app theme
+	// changes would be overwritten from config on every restart.
 	cf := configFile{
-		Theme:           th.Name,
 		ReminderMinutes: db.Settings.ReminderMinutes,
 		Themes: []fileTheme{{
 			Name: "My Theme", Bg: th.Bg, Fg: th.Fg, Dim: th.Dim,
