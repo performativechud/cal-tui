@@ -95,6 +95,10 @@ type DB struct {
 	Calendars []Calendar
 	Events    []Event
 	Settings  Settings
+	// Foreign holds complete VEVENT blocks cal-tui cannot model (unsupported
+	// RRULE, malformed dates). They are written back verbatim on save so a
+	// load/edit cycle never destroys events from another client.
+	Foreign []string
 }
 
 // VisibleCalendars returns the names of calendars that are currently shown.
@@ -104,6 +108,16 @@ func (d *DB) VisibleCalendars() []string {
 		if c.Visible {
 			out = append(out, c.Name)
 		}
+	}
+	return out
+}
+
+// CalendarNames returns every calendar name, visible or not. Parsing uses it
+// so an @tag for a hidden calendar still resolves.
+func (d *DB) CalendarNames() []string {
+	var out []string
+	for _, c := range d.Calendars {
+		out = append(out, c.Name)
 	}
 	return out
 }

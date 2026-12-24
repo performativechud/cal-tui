@@ -238,6 +238,10 @@ func TestSidebarCalendarClickToggles(t *testing.T) {
 	if m.db.Calendars[0].Visible == was {
 		t.Errorf("calendar visibility unchanged after click")
 	}
+	m = press(m, "u")
+	if m.db.Calendars[0].Visible != was {
+		t.Errorf("undo did not restore calendar visibility")
+	}
 }
 
 func TestSidebarMiniDayClickMovesCursor(t *testing.T) {

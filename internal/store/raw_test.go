@@ -125,3 +125,58 @@ func TestNotesWithSpacesAreNotGuests(t *testing.T) {
 		t.Errorf("notes = %q", evs[0].Notes)
 	}
 }
+
+func TestUnsupportedEventSurvivesLoadAndRewrite(t *testing.T) {
+	src := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:g1\r\n" +
+		"DTSTART:20260605T090000Z\r\nDTEND:20260605T100000Z\r\n" +
+		"SUMMARY:Keep\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:g2\r\nSUMMARY:Hourly\r\n" +
+		"DTSTART:20260605T090000Z\r\nRRULE:FREQ=HOURLY\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	evs, _, _, foreign := parseICSFull(src)
+	if len(evs) != 1 || len(foreign) != 1 {
+		t.Fatalf("events=%d foreign=%d, want 1 and 1", len(evs), len(foreign))
+	}
+	out := renderICS(&model.DB{Events: evs, Foreign: foreign})
+	if !strings.Contains(out, "RRULE:FREQ=HOURLY") || !strings.Contains(out, "SUMMARY:Hourly") {
+		t.Errorf("rewrite dropped the unsupported event:\n%s", out)
+	}
+}
+
+func TestImportedTextDropsControlBytes(t *testing.T) {
+	src := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:g1\r\n" +
+		"DTSTART:20260605T090000Z\r\nSUMMARY:hi \x1b]52;c;bWFs\x07 there\r\n" +
+		"LOCATION:\x1b[31mred\x1b[0m\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	evs, _ := parseICS(src)
+	if len(evs) != 1 {
+		t.Fatalf("got %d events", len(evs))
+	}
+	for _, s := range []string{evs[0].Title, evs[0].Location} {
+		if strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			t.Errorf("control bytes survived: %q", s)
+		}
+	}
+}
+
+func TestRenderNeverWritesZeroCalendars(t *testing.T) {
+	out := renderICS(&model.DB{})
+	if !strings.Contains(out, "X-CAL-TUI-CALENDAR:") {
+		t.Fatal("empty DB rendered no calendar; app would reopen setup")
+	}
+}
+
+func TestImportedCalendarNamesDropControlBytes(t *testing.T) {
+	src := "BEGIN:VCALENDAR\r\n" +
+		"X-CAL-TUI-CALENDAR:Wo\x1b[31mrk;bl\x1bue;1\r\n" +
+		"BEGIN:VEVENT\r\nUID:c1\r\nDTSTART:20260605T090000Z\r\nSUMMARY:Hi\r\n" +
+		"X-CAL-TUI-CALENDAR:Ev\x1b]52;c\x07il\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	evs, cals := parseICS(src)
+	if len(cals) != 1 || len(evs) != 1 {
+		t.Fatalf("calendars=%d events=%d, want 1 and 1", len(cals), len(evs))
+	}
+	for _, s := range []string{cals[0].Name, cals[0].Slot, evs[0].Calendar} {
+		if strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) }) {
+			t.Errorf("control bytes survived in %q", s)
+		}
+	}
+}

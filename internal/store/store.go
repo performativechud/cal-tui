@@ -116,9 +116,10 @@ func Load() (*model.DB, error) {
 		}
 		return nil, err
 	}
-	evs, cals := parseICS(string(data))
+	evs, cals, _, foreign := parseICSFull(string(data))
 	db.Events = evs
 	db.Calendars = cals
+	db.Foreign = foreign
 	if s, err := loadState(); err == nil {
 		db.Settings = s.Settings
 		for name, visible := range s.Visible {
@@ -451,7 +452,13 @@ func renderICS(db *model.DB) string {
 	writeLine(&b, "BEGIN:VCALENDAR")
 	writeLine(&b, "VERSION:2.0")
 	writeLine(&b, "PRODID:-//cal-tui//EN")
-	for _, c := range db.Calendars {
+	// A calendar that has been emptied would make the app skip straight back
+	// to setup, so always write at least one.
+	cals := db.Calendars
+	if len(cals) == 0 {
+		cals = defaultCalendars()
+	}
+	for _, c := range cals {
 		writeLine(&b, "X-CAL-TUI-CALENDAR:"+escapeText(c.Name)+";"+c.Slot+";"+boolFlag(c.Visible))
 	}
 	sorted := append([]model.Event(nil), db.Events...)
@@ -528,6 +535,13 @@ func renderICS(db *model.DB) string {
 		}
 		writeLine(&b, "END:VEVENT")
 	}
+	// Events cal-tui cannot model are written back untouched, so a save does
+	// not destroy them.
+	for _, block := range db.Foreign {
+		for _, line := range strings.Split(strings.TrimRight(block, "\r\n"), "\n") {
+			writeLine(&b, strings.TrimSuffix(line, "\r"))
+		}
+	}
 	writeLine(&b, "END:VCALENDAR")
 	return b.String()
 }
@@ -568,12 +582,19 @@ func icsRule(ev model.Event) string {
 }
 
 func parseICS(text string) ([]model.Event, []model.Calendar) {
-	events, cals, _ := parseICSReport(text)
+	events, cals, _, _ := parseICSFull(text)
 	return events, cals
 }
 
 // parseICSReport also counts malformed or unsupported events that were skipped.
 func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
+	events, cals, skipped, _ := parseICSFull(text)
+	return events, cals, skipped
+}
+
+// parseICSFull returns the parsed events and calendars, the count of skipped
+// VEVENTs, and the skipped blocks verbatim so they can be preserved on save.
+func parseICSFull(text string) ([]model.Event, []model.Calendar, int, []string) {
 	// Unfold continuation lines (leading space or tab).
 	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(text))
@@ -587,13 +608,15 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 		lines = append(lines, line)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, nil, 0
+		return nil, nil, 0, nil
 	}
 
 	var events []model.Event
 	var cals []model.Calendar
+	var foreign []string
 	var cur *model.Event
 	var raw []string
+	var block []string
 	inEvent := false
 	unsupported := false
 	cancelled := false
@@ -604,6 +627,7 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 		case line == "BEGIN:VEVENT":
 			cur = &model.Event{}
 			raw = nil
+			block = []string{"BEGIN:VEVENT"}
 			inEvent = true
 			unsupported = false
 			cancelled = false
@@ -612,6 +636,9 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 			if cur != nil {
 				if cur.Start.IsZero() || unsupported || cancelled {
 					skipped++
+					if !cancelled {
+						foreign = append(foreign, strings.Join(append(block, "END:VEVENT"), "\r\n"))
+					}
 					cur = nil
 					inEvent = false
 					continue
@@ -636,6 +663,9 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 			inEvent = false
 			continue
 		}
+		if inEvent {
+			block = append(block, line)
+		}
 		key, params, val, ok := splitProp(line)
 		if !ok {
 			continue
@@ -643,13 +673,13 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 		if inEvent && cur != nil {
 			switch key {
 			case "UID":
-				cur.ID = unescapeText(val)
+				cur.ID = stripControl(unescapeText(val))
 			case "SUMMARY":
-				cur.Title = unescapeText(val)
+				cur.Title = stripControl(unescapeText(val))
 			case "LOCATION":
-				cur.Location = unescapeText(val)
+				cur.Location = stripControl(unescapeText(val))
 			case "DESCRIPTION":
-				if v := unescapeText(val); v != "" {
+				if v := stripControl(unescapeText(val)); v != "" {
 					if looksLikeGuestList(v) {
 						// Older cal-tui files stored guests in DESCRIPTION.
 						cur.Guests = strings.Split(v, ",")
@@ -662,7 +692,7 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 				// renderICS filters it against the live guest list.
 				raw = append(raw, line)
 				if v := attendeeAddress(unescapeText(val)); v != "" {
-					cur.Guests = append(cur.Guests, v)
+					cur.Guests = append(cur.Guests, stripControl(v))
 				}
 			case "DTSTART":
 				if t, ok := parseICSDate(val, params["TZID"]); ok {
@@ -694,11 +724,11 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 				cur.Recurrence, cur.RecUntil, cur.RecurInterval, cur.RecurCount, cur.RecurMonthDay, bad = parseRule(val)
 				unsupported = unsupported || bad
 			case "X-CAL-TUI-CALENDAR":
-				cur.Calendar = unescapeText(val)
+				cur.Calendar = stripControl(unescapeText(val))
 			case "X-CAL-TUI-ALLDAY":
 				cur.AllDay = val == "1" || strings.EqualFold(val, "true")
 			case "X-CAL-TUI-SERIES":
-				cur.SeriesID = unescapeText(val)
+				cur.SeriesID = stripControl(unescapeText(val))
 			case "STATUS":
 				cancelled = strings.EqualFold(strings.TrimSpace(val), "CANCELLED")
 				if !cancelled {
@@ -715,8 +745,8 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 			parts := splitHeader(val)
 			if len(parts) >= 3 {
 				cals = append(cals, model.Calendar{
-					Name:    unescapeText(parts[0]),
-					Slot:    parts[1],
+					Name:    stripControl(unescapeText(parts[0])),
+					Slot:    stripControl(parts[1]),
 					Visible: parts[2] == "1" || strings.EqualFold(parts[2], "true"),
 				})
 			}
@@ -736,7 +766,7 @@ func parseICSReport(text string) ([]model.Event, []model.Calendar, int) {
 			}
 		}
 	}
-	return events, cals, skipped
+	return events, cals, skipped, foreign
 }
 
 // appendExDate adds start once, keeping the exception list unique.
@@ -989,6 +1019,23 @@ func writeLine(b *strings.Builder, s string) {
 	}
 	b.WriteString(s)
 	b.WriteString("\r\n")
+}
+
+// stripControl removes terminal control bytes (C0, DEL, C1) from imported
+// text so a malicious .ics cannot inject ANSI escapes into the UI.
+func stripControl(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 && r != '\n' && r != '\t' || r == 0x7f || (r >= 0x80 && r <= 0x9f) }) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func escapeText(s string) string {

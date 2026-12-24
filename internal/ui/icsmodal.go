@@ -91,7 +91,11 @@ func (m ICSModal) Update(msg tea.Msg) (ICSModal, tea.Cmd) {
 				return ICSDoneMsg{Toast: fmt.Sprintf("Exported to %s", filepath.Base(path))}
 			}
 		}
-		targetCal := "Personal"
+		if len(m.db.Calendars) == 0 {
+			m.err = "Add a calendar first"
+			return m, nil
+		}
+		targetCal := m.db.Calendars[0].Name
 		if m.calCur >= 0 && m.calCur < len(m.db.Calendars) {
 			targetCal = m.db.Calendars[m.calCur].Name
 		}

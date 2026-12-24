@@ -65,15 +65,16 @@ func NewQuickAddForEdit(now time.Time, cals []model.Calendar, ev model.Event) Qu
 	q.Location = ev.Location
 	q.Guests = strings.Join(ev.Guests, ", ")
 	q.Recurrence = ev.Recurrence
-	q.RecurrenceSet = ev.Recurrence != model.Once
 	q.reparse()
 	return q
 }
 
-// eventToInput renders an event as an editable natural-language line.
+// eventToInput renders an event as an editable natural-language line. The
+// year is always included: a bare "Jan 2" is parsed as a future date, which
+// would silently move an older event into the next year.
 func eventToInput(ev model.Event) string {
-	day := ev.Start.Format("Jan 2")
-	if sameDayLocal(ev.Start, time.Now()) {
+	day := ev.Start.Format("Jan 2 2006")
+	if ev.Start.Year() == time.Now().Year() && sameDayLocal(ev.Start, time.Now()) {
 		day = "today"
 	}
 	title := ev.Title
@@ -114,12 +115,28 @@ func nextRecurrence(r model.Recurrence) model.Recurrence {
 	return model.Once
 }
 
-// effectiveRecurrence is the r-key choice when set, else what the text parsed.
+func hasMatchedWord(words []string, want string) bool {
+	for _, w := range words {
+		if strings.EqualFold(w, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// effectiveRecurrence is the r-key choice when set, else what the text parsed,
+// falling back to the event's own recurrence while editing.
 func (q QuickAdd) effectiveRecurrence() model.Recurrence {
 	if q.RecurrenceSet {
 		return q.Recurrence
 	}
-	return q.Parsed.Recurrence
+	if q.Parsed.Recurrence != model.Once || hasMatchedWord(q.Parsed.Matched, "once") || hasMatchedWord(q.Parsed.Matched, "never") {
+		return q.Parsed.Recurrence
+	}
+	if q.EditID != "" {
+		return q.EditOriginal.Recurrence
+	}
+	return model.Once
 }
 
 // Update handles keys and text input.

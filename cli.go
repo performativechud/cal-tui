@@ -219,7 +219,7 @@ func cliAdd(input string) error {
 	if len(db.Calendars) == 0 {
 		db.Calendars = store.DefaultCalendars()
 	}
-	r := nlp.Parse(input, time.Now(), db.VisibleCalendars())
+	r := nlp.Parse(input, time.Now(), db.CalendarNames())
 	if !r.Valid {
 		return fmt.Errorf("could not parse an event title from %q", input)
 	}
@@ -443,7 +443,7 @@ func cliEdit(query, text string) error {
 	if err != nil {
 		return err
 	}
-	r := nlp.Parse(text, time.Now(), db.VisibleCalendars())
+	r := nlp.Parse(text, time.Now(), db.CalendarNames())
 	if !r.Valid {
 		return fmt.Errorf("could not parse an event title from %q", text)
 	}

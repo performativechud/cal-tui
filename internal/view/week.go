@@ -322,15 +322,25 @@ func Week(o Options) string {
 		day := start.AddDate(0, 0, i)
 		x := colX(i) + 1
 		cw := colWidth(i) - 1
-		r := 0
+		var allDay []model.Occurrence
 		for _, oc := range dayEvents(o, day) {
-			if !oc.AllDay || r >= g.AllDayRows {
-				continue
+			if oc.AllDay {
+				allDay = append(allDay, oc)
+			}
+		}
+		for r, oc := range allDay {
+			if r >= g.AllDayRows {
+				break
+			}
+			// The last row reports how many all-day events did not fit.
+			if r == g.AllDayRows-1 && len(allDay) > g.AllDayRows {
+				more := len(allDay) - g.AllDayRows + 1
+				c.put(x, yAllDay+r, clipPlain("+"+itoa(more)+" more", max(cw-2, 1)), t.Dim, t.Bg)
+				break
 			}
 			col := eventColor(o, oc)
 			txt := "● " + clipPlain(oc.Event.Title, max(cw-2, 1))
 			c.put(x, yAllDay+r, txt, col, t.Bg)
-			r++
 		}
 	}
 

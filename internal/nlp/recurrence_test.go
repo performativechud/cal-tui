@@ -83,3 +83,26 @@ func TestParseRecurrenceEnd(t *testing.T) {
 		t.Errorf("recurrence = %q interval = %d, want weekly/2", got.Recurrence, got.RecurInterval)
 	}
 }
+
+func TestTimeBeforeWeekdayUsesThatDay(t *testing.T) {
+	// refNow is Friday 10:00; the weekday must win over the parse order.
+	got := Parse("design review 2-3pm fri", refNow, refCalendars)
+	if got.Start.Weekday() != time.Friday || got.Start.Hour() != 14 {
+		t.Fatalf("start = %s, want Friday 14:00", got.Start)
+	}
+	if got.End.Hour() != 15 {
+		t.Errorf("end = %s, want 15:00", got.End)
+	}
+}
+
+func TestPastWeekdayRangeKeepsDuration(t *testing.T) {
+	// Friday 11:00 with a 9-10am range on Friday: both ends move a week.
+	now := time.Date(2026, time.December, 25, 11, 0, 0, 0, time.Local)
+	got := Parse("x fri 9-10am", now, refCalendars)
+	if got.Start.Hour() != 9 || got.End.Hour() != 10 {
+		t.Errorf("range = %s - %s, want 09:00 - 10:00", got.Start, got.End)
+	}
+	if dur := got.End.Sub(got.Start); dur != time.Hour {
+		t.Errorf("duration = %s, want 1h", dur)
+	}
+}

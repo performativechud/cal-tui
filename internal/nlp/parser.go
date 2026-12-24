@@ -340,6 +340,14 @@ func Parse(input string, now time.Time, calendars []string) Result {
 	if !daySet {
 		day = truncDay(now)
 	}
+	// A date may appear after its time ("design review 2-3pm fri"). Move the
+	// parsed clock times onto the resolved day.
+	if daySet && startSet {
+		start = time.Date(day.Year(), day.Month(), day.Day(), start.Hour(), start.Minute(), 0, 0, day.Location())
+		if endSet {
+			end = time.Date(day.Year(), day.Month(), day.Day(), end.Hour(), end.Minute(), 0, 0, day.Location())
+		}
+	}
 
 	res.Recurrence = rec
 	res.RecurInterval = recurInterval
@@ -381,6 +389,9 @@ func Parse(input string, now time.Time, calendars []string) Result {
 
 	if weekdaySet && start.Before(now) && sameDay(start, now) {
 		start = start.AddDate(0, 0, 7)
+		if endSet {
+			end = end.AddDate(0, 0, 7)
+		}
 	}
 	if rec == model.Weekdays {
 		for start.Weekday() == time.Saturday || start.Weekday() == time.Sunday {

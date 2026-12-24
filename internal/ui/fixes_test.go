@@ -1,10 +1,14 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"cal-tui/internal/model"
+	"cal-tui/internal/nlp"
 )
 
 // TestMonthShiftClampsDay guards AddDate day overflow skipping a month.
@@ -150,5 +154,98 @@ func TestICSModalTabClampsExportSelection(t *testing.T) {
 	ic, _ = ic.Update(key("tab"))
 	if ic.calCur >= len(m.db.Calendars) {
 		t.Errorf("calCur = %d after switching to import, want < %d", ic.calCur, len(m.db.Calendars))
+	}
+}
+
+// TestEscInSetupKeepsWizard guards against esc leaving a DB with no calendars,
+// which would silently hide every event saved afterwards.
+func TestEscInSetupKeepsWizard(t *testing.T) {
+	tempStore(t)
+	m := New(&model.DB{Settings: model.Settings{Theme: "Match Omarchy (Retro Stripes)"}})
+	if m.modal != modalSetup {
+		t.Fatalf("modal = %v, want setup", m.modal)
+	}
+	m = update(m, key("esc"))
+	if m.modal != modalSetup {
+		t.Fatalf("esc closed setup: modal = %v", m.modal)
+	}
+}
+
+func TestCtrlCQuitsSetup(t *testing.T) {
+	tempStore(t)
+	m := New(&model.DB{Settings: model.Settings{Theme: "Match Omarchy (Retro Stripes)"}})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Fatal("ctrl+c in setup returned no command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("ctrl+c in setup returned %T, want tea.QuitMsg", cmd())
+	}
+}
+
+func TestEditRecurrenceTextUpdatesSchedule(t *testing.T) {
+	m := newTestModel(t)
+	m.now = time.Date(2026, 12, 7, 10, 0, 0, 0, time.Local)
+	ev := model.Event{
+		ID: "ev_sched", Title: "Sync", Calendar: "Work",
+		Start:      time.Date(2026, 12, 7, 11, 0, 0, 0, time.Local),
+		End:        time.Date(2026, 12, 7, 11, 30, 0, 0, time.Local),
+		Recurrence: model.Weekly,
+		RecUntil:   time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local),
+	}
+	m.db.Events = append(m.db.Events, ev)
+	m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
+	m.quickAdd.Input.SetValue(eventToInput(ev) + " every 2 weeks until 2027-01-31")
+	m.quickAdd.reparse()
+	m.modal = modalQuickAdd
+	m = m.saveQuickAdd()
+	got := findEvent(m, ev.ID)
+	wantUntil := time.Date(2027, 2, 1, 0, 0, 0, 0, time.Local)
+	if got.Recurrence != model.Weekly || got.RecurInterval != 2 || !got.RecUntil.Equal(wantUntil) {
+		t.Errorf("schedule = %q interval=%d until=%s, want weekly/2/%s",
+			got.Recurrence, got.RecurInterval, got.RecUntil, wantUntil)
+	}
+}
+
+func TestEditOnceClearsRecurrenceSchedule(t *testing.T) {
+	m := newTestModel(t)
+	m.now = time.Date(2026, 12, 7, 10, 0, 0, 0, time.Local)
+	ev := model.Event{
+		ID: "ev_clear", Title: "Sync", Calendar: "Work",
+		Start:         time.Date(2026, 12, 7, 11, 0, 0, 0, time.Local),
+		End:           time.Date(2026, 12, 7, 11, 30, 0, 0, time.Local),
+		Recurrence:    model.Weekly,
+		RecurInterval: 2,
+		RecurCount:    5,
+		RecUntil:      time.Date(2027, 1, 1, 0, 0, 0, 0, time.Local),
+	}
+	m.db.Events = append(m.db.Events, ev)
+	m.quickAdd = NewQuickAddForEdit(m.now, m.db.Calendars, ev)
+	m.quickAdd.Input.SetValue(eventToInput(ev) + " once")
+	m.quickAdd.reparse()
+	m.modal = modalQuickAdd
+	m = m.saveQuickAdd()
+	got := findEvent(m, ev.ID)
+	if got.Recurrence != model.Once || got.RecurInterval != 0 || got.RecurCount != 0 || !got.RecUntil.IsZero() {
+		t.Errorf("after once: recurrence=%q interval=%d count=%d until=%s, want all cleared",
+			got.Recurrence, got.RecurInterval, got.RecurCount, got.RecUntil)
+	}
+}
+
+// TestEventToInputKeepsYear guards against editing an old event rolling it
+// forward, because a bare "Mar 4" parses as a future date.
+func TestEventToInputKeepsYear(t *testing.T) {
+	ev := model.Event{
+		Title: "Old", Calendar: "Personal",
+		Start: time.Date(2025, time.March, 4, 9, 0, 0, 0, time.Local),
+		End:   time.Date(2025, time.March, 4, 10, 0, 0, 0, time.Local),
+	}
+	in := eventToInput(ev)
+	if !strings.Contains(in, "2025") {
+		t.Fatalf("input = %q, want the year included", in)
+	}
+	got := nlp.Parse(in, time.Now(), []string{"Personal"})
+	if got.Start.Year() != 2025 || got.Start.Month() != time.March || got.Start.Day() != 4 {
+		t.Errorf("reparsed start = %s, want 2025-03-04", got.Start)
 	}
 }

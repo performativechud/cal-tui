@@ -617,6 +617,7 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.cursor = startOfDay(hit.Day)
 	case view.HitCalRow:
 		if hit.Index >= 0 && hit.Index < len(m.db.Calendars) {
+			m.pushUndo("calendar visibility")
 			m.db.Calendars[hit.Index].Visible = !m.db.Calendars[hit.Index].Visible
 			if err := store.Save(m.db); err != nil {
 				m.toast = "Save failed: " + err.Error()
@@ -806,6 +807,16 @@ func (m Model) shiftBy(dir, steps int) time.Time {
 }
 
 func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.modal == modalSetup {
+		if key, ok := msg.(tea.KeyMsg); ok && key.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		// Setup must complete before any event can be saved; esc inside it
+		// only cancels the custom-name input, never the wizard.
+		var cmd tea.Cmd
+		m.setup, cmd = m.setup.Update(msg)
+		return m, cmd
+	}
 	key, isKey := msg.(tea.KeyMsg)
 	if isKey {
 		switch key.String() {
@@ -826,11 +837,6 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.modal == modalSetup {
-		var cmd tea.Cmd
-		m.setup, cmd = m.setup.Update(msg)
-		return m, cmd
-	}
 	if m.modal == modalCalMgr {
 		if key, ok := msg.(tea.KeyMsg); ok && m.calMgrMutates(key.String()) {
 			m.pushUndo("calendar change")
@@ -984,11 +990,12 @@ func (m Model) updateModal(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case modalSettings:
-		if isKey && key.String() == " " {
-			m.pushUndo("settings change")
-		}
+		before := strings.Join(m.settings.Values, "\x00")
 		m.settings, cmd = m.settings.Update(msg)
-		m.syncSettings()
+		if strings.Join(m.settings.Values, "\x00") != before {
+			m.pushUndo("settings change")
+			m.syncSettings()
+		}
 		return m, cmd
 
 	case modalHelp:
@@ -1089,6 +1096,11 @@ func (m Model) saveQuickAdd() Model {
 		m.toastSeen = time.Now()
 		return m
 	}
+	if len(m.db.Calendars) == 0 {
+		m.toast = "Add a calendar first (c)"
+		m.toastSeen = time.Now()
+		return m
+	}
 	cal := r.Calendar
 	if cal == "" && m.quickAdd.EditID != "" {
 		cal = m.quickAdd.EditOriginal.Calendar
@@ -1099,6 +1111,9 @@ func (m Model) saveQuickAdd() Model {
 	rec := r.Recurrence
 	if m.quickAdd.RecurrenceSet {
 		rec = m.quickAdd.Recurrence
+	} else if m.quickAdd.EditID != "" && r.Recurrence == model.Once &&
+		!hasMatchedWord(r.Matched, "once") && !hasMatchedWord(r.Matched, "never") {
+		rec = m.quickAdd.EditOriginal.Recurrence
 	}
 	ev := model.Event{
 		ID:            store.ID(),
@@ -1130,9 +1145,6 @@ func (m Model) saveQuickAdd() Model {
 		if !m.quickAdd.Expanded {
 			ev.Location = orig.Location
 			ev.Guests = orig.Guests
-			if !m.quickAdd.RecurrenceSet && r.Recurrence == model.Once {
-				ev.Recurrence = orig.Recurrence
-			}
 		}
 		// The composer round-trips the title through the natural-language
 		// parser, which strips date/time-looking words. If the user left the
@@ -1142,10 +1154,18 @@ func (m Model) saveQuickAdd() Model {
 			(strings.HasPrefix(orig.Title, ev.Title) || strings.HasSuffix(orig.Title, ev.Title)) {
 			ev.Title = orig.Title
 		}
-		// No composer field edits the recurrence end; never drop it.
-		ev.RecUntil = orig.RecUntil
-		ev.RecurInterval = orig.RecurInterval
-		ev.RecurCount = orig.RecurCount
+		// Typed recurrence text updates the schedule; otherwise keep fields
+		// the composer cannot edit ("r" only cycles frequency).
+		if r.Recurrence == model.Once {
+			if hasMatchedWord(r.Matched, "once") || hasMatchedWord(r.Matched, "never") ||
+				(m.quickAdd.RecurrenceSet && m.quickAdd.Recurrence == model.Once) {
+				ev.RecUntil, ev.RecurInterval, ev.RecurCount = time.Time{}, 0, 0
+			} else {
+				ev.RecUntil = orig.RecUntil
+				ev.RecurInterval = orig.RecurInterval
+				ev.RecurCount = orig.RecurCount
+			}
+		}
 		ev.RecurMonthDay = orig.RecurMonthDay
 		ev.TZID = orig.TZID
 		ev.Notes = orig.Notes
